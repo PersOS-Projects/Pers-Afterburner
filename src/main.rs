@@ -224,8 +224,14 @@ impl Dashboard {
             && let (Some(window), Some(app)) = (self.foreground, self.selected(system))
             && window_matches(window.pid, app, system)
         {
+            // Only measure and show frames for the window the overlay sits on:
+            // a capture aimed at another process must not put its FPS here.
             #[cfg(windows)]
-            let has_frame_source = true;
+            let has_frame_source = self.using_window_fps
+                || self
+                    .capture
+                    .as_ref()
+                    .is_some_and(|capture| capture.target == app.identity());
             #[cfg(target_os = "linux")]
             let has_frame_source = is_gamescope(window.pid, system);
             let empty_history = VecDeque::new();
@@ -1163,6 +1169,19 @@ mod tests {
         let apps = vec![app(10, 1, Some("Known Game")), app(20, 2, None)];
         let picked = pick_target(&apps, None, Some((10, 1)), Some(20)).unwrap();
         assert_eq!(picked.pid, 20);
+    }
+
+    #[test]
+    fn the_focused_game_wins_over_other_running_games() {
+        let apps = vec![app(10, 1, Some("Alpha Game")), app(20, 2, Some("Beta Game"))];
+        assert_eq!(
+            pick_target(&apps, None, None, Some(20)).map(|app| app.pid),
+            Some(20)
+        );
+        assert_eq!(
+            pick_target(&apps, None, Some((10, 1)), Some(20)).map(|app| app.pid),
+            Some(20)
+        );
     }
 
     #[test]

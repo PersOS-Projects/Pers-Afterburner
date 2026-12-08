@@ -356,6 +356,13 @@ impl Display<'_> {
                 .or(i.viewport().native_pixels_per_point)
                 .unwrap_or(1.0)
         }) * zoom;
+        // Stay inside the game's window: a window too small for the overlay
+        // gets none rather than one hanging over the desktop beside it.
+        if target.width as f32 / scale < size.x + 24.0
+            || target.height as f32 / scale < size.y + 24.0
+        {
+            return;
+        }
         let position = corner.position(target, size, scale);
         let builder = ViewportBuilder::default()
             .with_title("Pers Afterburner Overlay")
