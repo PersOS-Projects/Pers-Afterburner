@@ -17,6 +17,13 @@ Get the Windows x64 ZIP or Linux x64 TAR.GZ from [GitHub Releases](https://githu
 
 Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a supported game and the overlay will appear in the chosen corner. To use it with another game or program, select its running process under **Applications → All running**. Use **Game overlay → Overlay readings** to pick FPS, frame time, FPS graph, GPU usage and temperature, VRAM, CPU readings, RAM, or OS individually. **Metrics** controls the desktop dashboard cards. The overlay follows the selected game window and hides when you switch away.
 
+**Overlay style** changes how the card looks. Its preview shows the real card over a mock game background, and every change is saved as you make it.
+
+- **Font**: pick any installed `.ttf`, `.otf` or `.ttc` (Windows and Linux font folders are listed), or type the full path to a font file. **Font size** scales the card with the text.
+- **Text colour**: one colour for the numbers, with an optional accent colour on each metric name, or turn the accents off for a single colour.
+- **Background**: a solid colour with its own opacity, or **None (transparent)** so only the text sits on the game — useful when the game's own HUD is behind the card.
+- **Placement and readings**: corner, show-in-games and which readings appear.
+
 - Use windowed or borderless mode. The overlay is a separate desktop window and requires the desktop compositor to draw above the game.
 - On Linux, log in to an X11 desktop session for the overlay. Start the game with the Gamescope launch option below to show the session's FPS in the overlay. Hardware readings work in ordinary X11 game windows too.
 - On Windows, the included PresentMon CLI provides FPS for supported games. If PresentMon supplies no frame events, recognized games and manually selected apps can show **Window FPS** using Windows Graphics Capture. This measures frames delivered by Windows and can be limited by the display refresh rate. The app reads frame timestamps and discards frames without reading pixel data. Windows may show its capture border while this fallback runs.

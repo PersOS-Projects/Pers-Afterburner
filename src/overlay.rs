@@ -1,9 +1,12 @@
 use crate::processes::HiddenMetrics;
 use crate::telemetry::{GraphicsStats, SystemStats};
-use crate::{BLUE, LILAC, MINT, MUTED, TEXT, gib};
-use eframe::egui::{self, Color32, FontId, Pos2, RichText, Vec2, ViewportBuilder, ViewportClass};
+use crate::{BLUE, LILAC, MINT, MUTED, gib};
+use eframe::egui::{
+    self, Color32, FontId, Pos2, RichText, Stroke, Vec2, ViewportBuilder, ViewportClass,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Corner {
@@ -53,6 +56,7 @@ pub struct OverlaySettings {
     pub enabled: bool,
     pub corner: Corner,
     pub readings: Option<OverlayReadings>,
+    pub style: OverlayStyle,
 }
 
 impl Default for OverlaySettings {
@@ -61,6 +65,7 @@ impl Default for OverlaySettings {
             enabled: true,
             corner: Corner::TopLeft,
             readings: None,
+            style: OverlayStyle::default(),
         }
     }
 }
@@ -122,6 +127,98 @@ impl OverlayReadings {
             changed |= ui.checkbox(reading, label).changed();
         }
         changed
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Background {
+    #[default]
+    Solid,
+    None,
+}
+
+impl Background {
+    pub const ALL: [Self; 2] = [Self::Solid, Self::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid colour",
+            Self::None => "None (transparent)",
+        }
+    }
+}
+
+/// How the in-game overlay looks. Everything here is user configurable from
+/// the Overlay page and saved with the rest of the settings.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct OverlayStyle {
+    /// A .ttf/.otf/.ttc file to draw with; `None` keeps egui's built-in font.
+    pub font_path: Option<PathBuf>,
+    pub font_size: f32,
+    pub text_color: [u8; 3],
+    /// Keep the per-metric accent colours (FPS green, GPU lilac, …) for labels.
+    pub accent_colors: bool,
+    pub background: Background,
+    pub background_color: [u8; 3],
+    pub background_opacity: u8,
+}
+
+impl Default for OverlayStyle {
+    fn default() -> Self {
+        Self {
+            font_path: None,
+            font_size: 11.5,
+            text_color: [super::TEXT.r(), super::TEXT.g(), super::TEXT.b()],
+            accent_colors: true,
+            background: Background::Solid,
+            background_color: [13, 19, 27],
+            background_opacity: 204,
+        }
+    }
+}
+
+impl OverlayStyle {
+    /// The card fill, or `None` when the background is switched off.
+    pub fn background_fill(&self) -> Option<Color32> {
+        match self.background {
+            Background::None => None,
+            Background::Solid => Some(Color32::from_rgba_unmultiplied(
+                self.background_color[0],
+                self.background_color[1],
+                self.background_color[2],
+                self.background_opacity,
+            )),
+        }
+    }
+
+    pub fn rgb(color: [u8; 3]) -> Color32 {
+        Color32::from_rgb(color[0], color[1], color[2])
+    }
+
+    fn value_color(&self) -> Color32 {
+        Self::rgb(self.text_color)
+    }
+
+    fn label_color(&self, accent: Color32) -> Color32 {
+        if self.accent_colors {
+            accent
+        } else {
+            self.value_color()
+        }
+    }
+
+    fn font_size(&self) -> f32 {
+        self.font_size.clamp(8.0, 32.0)
+    }
+
+    /// Width and row height the card needs at this font size.
+    fn card_size(&self, rows: usize, graph: bool) -> Vec2 {
+        let scale = self.font_size() / 11.5;
+        egui::vec2(
+            270.0 * scale.max(1.0),
+            (18.0 * rows as f32 + 22.0 + if graph { 23.0 } else { 0.0 }) * scale,
+        )
     }
 }
 
@@ -332,16 +429,22 @@ pub struct Display<'a> {
     pub fps_label: &'static str,
 }
 
+/// The overlay card: the user's background colour, or nothing at all so the
+/// game shows through.
+fn card_frame(style: &OverlayStyle) -> egui::Frame {
+    egui::Frame::new()
+        .fill(style.background_fill().unwrap_or(Color32::TRANSPARENT))
+        .inner_margin(egui::Margin::symmetric(10, 7))
+}
+
 impl Display<'_> {
-    pub fn show(&self, ctx: &egui::Context, target: Foreground, corner: Corner) {
+    pub fn show(&self, ctx: &egui::Context, target: Foreground, settings: &OverlaySettings) {
+        let style = &settings.style;
         let rows = self.rows();
         if rows.is_empty() && !self.metrics.fps_graph {
             return;
         }
-        let size = egui::vec2(
-            270.0,
-            18.0 * rows.len() as f32 + 22.0 + if self.metrics.fps_graph { 23.0 } else { 0.0 },
-        );
+        let size = style.card_size(rows.len(), self.metrics.fps_graph);
         if target.width < 100 || target.height < 80 {
             return;
         }
@@ -363,7 +466,7 @@ impl Display<'_> {
         {
             return;
         }
-        let position = corner.position(target, size, scale);
+        let position = settings.corner.position(target, size, scale);
         let builder = ViewportBuilder::default()
             .with_title("Pers Afterburner Overlay")
             .with_inner_size(size)
@@ -382,31 +485,50 @@ impl Display<'_> {
                 return;
             }
             egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(13, 19, 27, 204))
-                        .inner_margin(egui::Margin::symmetric(10, 7)),
-                )
-                .show(ctx, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (label, text, color) in &rows {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(*label).strong().color(*color).size(12.0));
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(text)
-                                        .color(TEXT)
-                                        .font(FontId::monospace(11.5)),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    }
-                    if self.metrics.fps_graph {
-                        self.chart(ui);
-                    }
-                });
+                .frame(card_frame(style))
+                .show(ctx, |ui| self.draw_card(ui, style, &rows));
         });
+    }
+
+    /// The same card the overlay draws, rendered inline so the settings page
+    /// shows exactly what will appear in the game.
+    pub fn preview(&self, ui: &mut egui::Ui, style: &OverlayStyle) {
+        let rows = self.rows();
+        egui::Frame::new()
+            .fill(card_frame(style).fill)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(10, 7))
+            .stroke(Stroke::new(1.0_f32, super::EDGE))
+            .show(ui, |ui| {
+                ui.set_min_width(style.card_size(rows.len(), self.metrics.fps_graph).x - 20.0);
+                self.draw_card(ui, style, &rows);
+            });
+    }
+
+    fn draw_card(&self, ui: &mut egui::Ui, style: &OverlayStyle, rows: &[(&str, String, Color32)]) {
+        let size = style.font_size();
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (label, text, color) in rows {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(*label)
+                        .strong()
+                        .color(style.label_color(*color))
+                        .size(size + 0.5),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(text)
+                            .color(style.value_color())
+                            .font(FontId::monospace(size)),
+                    )
+                    .truncate(),
+                );
+            });
+        }
+        if self.metrics.fps_graph {
+            self.chart(ui, style);
+        }
     }
 
     fn rows(&self) -> Vec<(&'static str, String, Color32)> {
@@ -512,7 +634,7 @@ impl Display<'_> {
         rows
     }
 
-    fn chart(&self, ui: &mut egui::Ui) {
+    fn chart(&self, ui: &mut egui::Ui, style: &OverlayStyle) {
         let (response, painter) =
             ui.allocate_painter(Vec2::new(ui.available_width(), 22.0), egui::Sense::hover());
         let area = response.rect.shrink(1.0);
@@ -525,7 +647,7 @@ impl Display<'_> {
         painter.hline(
             area.x_range(),
             area.bottom(),
-            egui::Stroke::new(1.0_f32, MUTED.gamma_multiply(0.35)),
+            egui::Stroke::new(1.0_f32, style.value_color().gamma_multiply(0.35)),
         );
         let mut last = None;
         for (index, fps) in self.history.iter().enumerate() {
@@ -536,7 +658,12 @@ impl Display<'_> {
                 )
             });
             if let (Some(a), Some(b)) = (last, point) {
-                painter.line_segment([a, b], egui::Stroke::new(1.5_f32, MINT));
+                let color = if style.accent_colors {
+                    MINT
+                } else {
+                    style.value_color()
+                };
+                painter.line_segment([a, b], egui::Stroke::new(1.5_f32, color));
             }
             last = point;
         }
@@ -584,5 +711,75 @@ mod tests {
             blocked.rows(),
             vec![("Frame time", "Permission needed".into(), MINT)]
         );
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    #[test]
+    fn older_settings_files_still_load_with_the_default_style() {
+        let json = r#"{"enabled":true,"corner":"TopLeft","readings":null}"#;
+        let settings: OverlaySettings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings.style.font_size, OverlayStyle::default().font_size);
+        assert_eq!(settings.style.background, Background::Solid);
+    }
+
+    #[test]
+    fn the_background_can_be_switched_off() {
+        let mut style = OverlayStyle::default();
+        assert!(style.background_fill().is_some());
+        style.background = Background::None;
+        assert!(style.background_fill().is_none());
+    }
+
+    #[test]
+    fn the_card_grows_with_the_font_size() {
+        let mut style = OverlayStyle::default();
+        let small = style.card_size(3, true);
+        style.font_size = 20.0;
+        let large = style.card_size(3, true);
+        assert!(large.x > small.x && large.y > small.y);
+    }
+
+    #[test]
+    fn text_colour_can_be_set_to_a_plain_colour() {
+        let mut style = OverlayStyle::default();
+        style.accent_colors = false;
+        style.text_color = [255, 0, 0];
+        assert_eq!(style.label_color(MINT), Color32::from_rgb(255, 0, 0));
+        assert_eq!(style.value_color(), Color32::from_rgb(255, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_draws_with_a_custom_font_size_and_no_background() {
+        let style = OverlayStyle {
+            font_size: 18.0,
+            background: Background::None,
+            accent_colors: false,
+            text_color: [255, 96, 96],
+            ..Default::default()
+        };
+        let history = VecDeque::new();
+        let display = Display {
+            fps: Some(144.0),
+            history: &history,
+            system: &SystemStats::default(),
+            graphics: &GraphicsStats::default(),
+            metrics: OverlayReadings::default(),
+            fps_unavailable: "—",
+            fps_label: "FPS",
+        };
+        let ctx = egui::Context::default();
+        // Drawing the settings preview must not panic for a transparent card.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| display.preview(ui, &style));
+        });
     }
 }

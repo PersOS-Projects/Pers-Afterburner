@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod fonts;
 mod fps;
 mod overlay;
 mod processes;
@@ -61,6 +62,7 @@ fn main() -> eframe::Result<()> {
 enum Page {
     Overview,
     Applications,
+    Overlay,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +77,10 @@ struct Dashboard {
     settings: Settings,
     settings_message: String,
     page: Page,
+    applied_font: Option<Option<PathBuf>>,
+    font_path_input: String,
+    font_choices: Option<Vec<PathBuf>>,
+    font_message: String,
     filter: Filter,
     search: String,
     manual: String,
@@ -139,6 +145,10 @@ impl Dashboard {
             settings,
             settings_message,
             page: Page::Overview,
+            applied_font: None,
+            font_path_input: String::new(),
+            font_choices: None,
+            font_message: String::new(),
             filter: Filter::Games,
             search: String::new(),
             manual: String::new(),
@@ -170,6 +180,243 @@ impl Dashboard {
             fps: None,
             history: VecDeque::new(),
             last_sample: None,
+        }
+    }
+
+    fn apply_style(&mut self, ctx: &egui::Context) {
+        let path = self.settings.overlay.style.font_path.clone();
+        if self.applied_font.as_ref() == Some(&path) {
+            return;
+        }
+        let (fonts, error) = fonts::definitions(path.as_deref());
+        ctx.set_fonts(fonts);
+        self.font_message = error.unwrap_or_default();
+        self.applied_font = Some(path);
+    }
+
+    fn preview_display<'a>(
+        &'a self,
+        system: &'a SystemStats,
+        graphics: &'a GraphicsStats,
+    ) -> overlay::Display<'a> {
+        overlay::Display {
+            fps: self.fps,
+            history: &self.history,
+            system,
+            graphics,
+            metrics: self.settings.overlay.readings.unwrap_or_default(),
+            fps_label: self.fps_label(),
+            fps_unavailable: "—",
+        }
+    }
+
+    fn overlay_page(&mut self, ui: &mut egui::Ui, system: &SystemStats, graphics: &GraphicsStats) {
+        let mut changed = false;
+        let style_snapshot = self.settings.overlay.style.clone();
+        let display = self.preview_display(system, graphics);
+        card(ui, |ui| {
+            title(ui, "Preview", MINT);
+            ui.label(
+                RichText::new("The in-game card, drawn over a mock game background.").color(MUTED),
+            );
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(Color32::from_rgb(7, 11, 17))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(egui::Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_min_height(96.0);
+                    display.preview(ui, &style_snapshot);
+                });
+        });
+
+        let font_choices = self.font_choices.get_or_insert_with(fonts::installed);
+        let style = &mut self.settings.overlay.style;
+        card(ui, |ui| {
+            title(ui, "Font", MINT);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Installed").color(MUTED));
+                let current = style
+                    .font_path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map_or_else(
+                        || "Built-in".to_owned(),
+                        |name| name.to_string_lossy().into(),
+                    );
+                let mut picked = style.font_path.clone();
+                egui::ComboBox::from_id_salt("overlay-font")
+                    .selected_text(current)
+                    .width(250.0)
+                    .show_ui(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                ui.selectable_value(&mut picked, None, "Built-in");
+                                for path in font_choices.iter() {
+                                    let name = path
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    ui.selectable_value(&mut picked, Some(path.clone()), name);
+                                }
+                            });
+                    });
+                if picked != style.font_path {
+                    style.font_path = picked;
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Font file").color(MUTED));
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.font_path_input)
+                        .hint_text("C:\\Windows\\Fonts\\segoeui.ttf")
+                        .desired_width(280.0),
+                );
+                let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Use").clicked() || enter {
+                    let typed = self.font_path_input.trim().to_owned();
+                    style.font_path = (!typed.is_empty()).then(|| PathBuf::from(typed));
+                    changed = true;
+                }
+            });
+            let mut size = style.font_size;
+            if ui
+                .add(
+                    egui::Slider::new(&mut size, 8.0..=26.0)
+                        .fixed_decimals(1)
+                        .suffix(" pt")
+                        .text("Font size"),
+                )
+                .changed()
+            {
+                style.font_size = size;
+                changed = true;
+            }
+            if !self.font_message.is_empty() {
+                ui.label(RichText::new(&self.font_message).color(LILAC));
+            }
+        });
+
+        card(ui, |ui| {
+            title(ui, "Text colour", MINT);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Value text").color(MUTED));
+                if egui::color_picker::color_edit_button_srgb(ui, &mut style.text_color).changed() {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut style.accent_colors,
+                        "Accent colour on each metric name",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                for (name, color) in [
+                    ("Default", [TEXT.r(), TEXT.g(), TEXT.b()]),
+                    ("Black", [0, 0, 0]),
+                    ("Mint", [MINT.r(), MINT.g(), MINT.b()]),
+                    ("Amber", [255, 196, 92]),
+                    ("White", [255, 255, 255]),
+                ] {
+                    if ui.small_button(name).clicked() {
+                        style.text_color = color;
+                        changed = true;
+                    }
+                }
+            });
+        });
+
+        card(ui, |ui| {
+            title(ui, "Background", MINT);
+            ui.horizontal(|ui| {
+                for mode in overlay::Background::ALL {
+                    if ui
+                        .radio_value(&mut style.background, mode, mode.label())
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_enabled_ui(style.background == overlay::Background::Solid, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Colour").color(MUTED));
+                    if egui::color_picker::color_edit_button_srgb(ui, &mut style.background_color)
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                let mut opacity = u32::from(style.background_opacity) * 100 / 255;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut opacity, 0..=100)
+                            .suffix(" %")
+                            .text("Opacity"),
+                    )
+                    .changed()
+                {
+                    style.background_opacity = (opacity * 255 / 100) as u8;
+                    changed = true;
+                }
+            });
+        });
+
+        card(ui, |ui| {
+            title(ui, "Placement and readings", MINT);
+            let available = self.window_tracker.available();
+            ui.add_enabled_ui(available, |ui| {
+                if ui
+                    .checkbox(&mut self.settings.overlay.enabled, "Show in games")
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Position").color(MUTED));
+                    egui::ComboBox::from_id_salt("overlay-corner-page")
+                        .selected_text(self.settings.overlay.corner.label())
+                        .show_ui(ui, |ui| {
+                            for corner in overlay::Corner::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.settings.overlay.corner,
+                                        corner,
+                                        corner.label(),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                let fields = self
+                    .settings
+                    .overlay
+                    .readings
+                    .get_or_insert_with(Default::default);
+                changed |= fields.controls(ui);
+            });
+            if !available {
+                ui.label(RichText::new("The overlay needs an X11 desktop session.").color(MUTED));
+            }
+            ui.add_space(4.0);
+            if ui.button("Reset style to defaults").clicked() {
+                self.settings.overlay.style = overlay::OverlayStyle::default();
+                self.font_path_input.clear();
+                changed = true;
+            }
+        });
+
+        if changed {
+            self.save_settings();
         }
     }
 
@@ -255,7 +502,7 @@ impl Dashboard {
                 #[cfg(not(windows))]
                 fps_unavailable: "—",
             };
-            display.show(ctx, window, self.settings.overlay.corner);
+            display.show(ctx, window, &self.settings.overlay);
         }
     }
 
@@ -537,6 +784,7 @@ impl Dashboard {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.page, Page::Overview, "Overview");
             ui.selectable_value(&mut self.page, Page::Applications, "Applications");
+            ui.selectable_value(&mut self.page, Page::Overlay, "Overlay style");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut changed = false;
                 ui.menu_button("Game overlay", |ui| {
@@ -931,6 +1179,7 @@ impl eframe::App for Dashboard {
             .read()
             .map(|state| state.clone())
             .unwrap_or_default();
+        self.apply_style(ctx);
         self.check_foreground(&system);
         self.sample_fps(&system);
         self.show_overlay(ctx, &system, &graphics);
@@ -958,6 +1207,7 @@ impl eframe::App for Dashboard {
                         match self.page {
                             Page::Overview => self.overview(ui, &system, &graphics),
                             Page::Applications => self.applications(ui, &system),
+                            Page::Overlay => self.overlay_page(ui, &system, &graphics),
                         }
                         if !self.settings_message.is_empty() {
                             ui.label(RichText::new(&self.settings_message).color(LILAC));
@@ -1173,7 +1423,10 @@ mod tests {
 
     #[test]
     fn the_focused_game_wins_over_other_running_games() {
-        let apps = vec![app(10, 1, Some("Alpha Game")), app(20, 2, Some("Beta Game"))];
+        let apps = vec![
+            app(10, 1, Some("Alpha Game")),
+            app(20, 2, Some("Beta Game")),
+        ];
         assert_eq!(
             pick_target(&apps, None, None, Some(20)).map(|app| app.pid),
             Some(20)
