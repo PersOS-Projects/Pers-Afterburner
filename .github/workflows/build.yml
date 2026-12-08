@@ -56,6 +56,17 @@ jobs:
           if ($hash -ne "364e5d98d4d134bd54dd25c22ed2ca2f4883f8bc3ed6502bee0c151e3436d30c") {
             throw "PresentMon checksum mismatch"
           }
+          $trace = Join-Path $env:RUNNER_TEMP "presentmon-test-case.etl"
+          Invoke-WebRequest "https://raw.githubusercontent.com/GameTechDev/PresentMon/717c5bf/Tests/Gold/test_case_0.etl" -OutFile $trace
+          if ((Get-FileHash $trace -Algorithm SHA256).Hash -ne "7127ed1325fd9d179604df2a7356dc3c4cb805cb15220175e34b4faf918a31be") {
+            throw "PresentMon trace checksum mismatch"
+          }
+          $env:PERS_SMOKE_PRESENTMON = (Resolve-Path $path).Path
+          $env:PERS_SMOKE_ETL = $trace
+          $env:PERS_SMOKE_IMAGE = "Presenter.exe"
+          $env:PERS_SMOKE_PID = "3976"
+          cargo +stable test --locked reads_fps_from_presentmon_process -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw "PresentMon capture smoke test failed" }
           Invoke-WebRequest "https://raw.githubusercontent.com/GameTechDev/PresentMon/v2.3.1/LICENSE.txt" -OutFile "dist/package/PresentMon-LICENSE.txt"
           Compress-Archive -Path "dist/package/*" -DestinationPath "dist/pers-afterburner-windows-x64.zip"
       - uses: actions/upload-artifact@v4

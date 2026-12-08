@@ -24,6 +24,51 @@ fn permission_denied(message: &str) -> bool {
     message.contains("access denied") || message.contains("performance log users")
 }
 
+#[cfg(any(windows, test))]
+struct PresentCsv {
+    target: u32,
+    columns: Option<(usize, usize, usize, usize)>,
+}
+
+#[cfg(any(windows, test))]
+impl PresentCsv {
+    fn new(target: u32) -> Self {
+        Self {
+            target,
+            columns: None,
+        }
+    }
+
+    fn frame<'a>(&mut self, row: &'a str) -> Option<(&'a str, f64)> {
+        let values: Vec<_> = row
+            .trim_start_matches('\u{feff}')
+            .split(',')
+            .map(str::trim)
+            .collect();
+        let column = |name: &str| {
+            values
+                .iter()
+                .position(|value| value.eq_ignore_ascii_case(name))
+        };
+        if let (Some(pid), Some(chain)) = (column("ProcessID"), column("SwapChainAddress")) {
+            let frame = ["MsBetweenPresents", "MsBetweenDisplayChange", "FrameTime"]
+                .iter()
+                .find_map(|name| column(name));
+            self.columns = frame.map(|frame| (values.len(), pid, chain, frame));
+            return None;
+        }
+        let (width, pid, chain, frame) = self.columns?;
+        // PresentMon writes the executable name first, even when it contains a comma.
+        let offset = values.len().checked_sub(width)?;
+        if values.get(pid + offset)?.parse::<u32>().ok()? != self.target {
+            return None;
+        }
+        let address = values.get(chain + offset)?;
+        let ms: f64 = values.get(frame + offset)?.parse().ok()?;
+        (ms.is_finite() && ms > 0.0).then_some((address, ms))
+    }
+}
+
 #[cfg(windows)]
 pub use windows::{Capture, CaptureError};
 
@@ -32,6 +77,7 @@ mod windows {
     use super::*;
     use crate::telemetry::background_command;
     use std::collections::HashMap;
+    use std::ffi::OsStr;
     use std::io::{BufRead, BufReader};
     use std::path::PathBuf;
     use std::process::{Child, Stdio};
@@ -61,10 +107,11 @@ mod windows {
         child: Child,
         latest: Arc<Mutex<Option<Reading>>>,
         diagnostic: Option<thread::JoinHandle<(bool, String)>>,
+        started: Instant,
     }
 
     impl Capture {
-        pub fn start(target: (u32, u64)) -> Result<Self, String> {
+        pub fn start(target: (u32, u64), image: &OsStr) -> Result<Self, String> {
             let custom = (!crate::windows::elevated())
                 .then(|| std::env::var_os("PERS_PRESENTMON").map(PathBuf::from))
                 .flatten();
@@ -76,20 +123,8 @@ mod windows {
                 .filter(|path| path.is_absolute() && path.is_file())
                 .ok_or("PresentMon.exe is missing. Extract the Windows release ZIP.")?;
             let session = session_name();
-            let mut child = background_command(&executable)
-                .args([
-                    "--process_id",
-                    &target.0.to_string(),
-                    "--session_name",
-                    session.as_str(),
-                    "--stop_existing_session",
-                    "--terminate_on_proc_exit",
-                    "--v1_metrics",
-                    "--no_track_input",
-                    "--no_track_gpu",
-                    "--output_stdout",
-                    "--no_console_stats",
-                ])
+            let mut command = capture_command(&executable, &session, image);
+            let mut child = command
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -99,7 +134,7 @@ mod windows {
             let stderr = child.stderr.take().expect("piped PresentMon stderr");
             let latest = Arc::new(Mutex::new(None));
             let out = Arc::clone(&latest);
-            thread::spawn(move || consume(BufReader::new(stdout), out));
+            thread::spawn(move || consume(BufReader::new(stdout), target.0, out));
             let diagnostic = thread::spawn(move || {
                 let mut denied = false;
                 let mut last = String::new();
@@ -120,7 +155,12 @@ mod windows {
                 child,
                 latest,
                 diagnostic: Some(diagnostic),
+                started: Instant::now(),
             })
+        }
+
+        pub fn waiting_too_long(&self) -> bool {
+            self.started.elapsed() >= Duration::from_secs(8)
         }
 
         pub fn poll(&mut self) -> Result<Option<f32>, CaptureError> {
@@ -169,49 +209,84 @@ mod windows {
         }
     }
 
-    fn consume(reader: impl BufRead, output: Arc<Mutex<Option<Reading>>>) {
-        let mut columns = None;
+    fn capture_command(
+        executable: &std::path::Path,
+        session: &str,
+        image: &OsStr,
+    ) -> std::process::Command {
+        let mut command = background_command(executable);
+        // PresentMon's PID option filters the lower-level ETW collector. Filtering its
+        // CSV by PID keeps related compositor and driver events available for correlation.
+        command.arg("--process_name").arg(image);
+        command.args([
+            "--session_name",
+            session,
+            "--stop_existing_session",
+            "--v1_metrics",
+            "--no_track_input",
+            "--no_track_gpu",
+            "--output_stdout",
+            "--no_console_stats",
+        ]);
+        command
+    }
+
+    fn consume(reader: impl BufRead, pid: u32, output: Arc<Mutex<Option<Reading>>>) {
+        let mut parser = super::PresentCsv::new(pid);
         let mut chains: HashMap<String, (u32, f64)> = HashMap::new();
-        let mut since = Instant::now();
+        let mut last = None::<Instant>;
         for row in reader.split(b'\n').map_while(Result::ok) {
             let row = String::from_utf8_lossy(&row);
-            let values: Vec<_> = row.split(',').map(str::trim).collect();
-            if let (Some(chain), Some(frame)) = (
-                values
-                    .iter()
-                    .position(|key| key.eq_ignore_ascii_case("SwapChainAddress")),
-                values
-                    .iter()
-                    .position(|key| key.eq_ignore_ascii_case("MsBetweenPresents")),
-            ) {
-                columns = Some((chain, frame));
-                continue;
-            }
-            let Some((chain, frame)) = columns else {
+            let Some((address, ms)) = parser.frame(&row) else {
                 continue;
             };
-            let (Some(address), Some(ms)) = (
-                values.get(chain),
-                values
-                    .get(frame)
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .filter(|ms| ms.is_finite() && *ms > 0.0),
-            ) else {
-                continue;
-            };
-            let (count, time) = chains.entry((*address).to_owned()).or_default();
+            let (count, time) = chains.entry(address.to_owned()).or_default();
             *count += 1;
             *time += ms;
-            if since.elapsed() >= Duration::from_millis(750) {
+            if last.is_none_or(|last| last.elapsed() >= Duration::from_millis(500)) {
                 if let Some((count, time)) = chains.values().max_by_key(|(count, _)| *count)
                     && let Ok(mut latest) = output.lock()
                 {
                     *latest = Some(Reading::new((1000.0 * f64::from(*count) / time) as f32));
                 }
-                since = Instant::now();
+                last = Some(Instant::now());
                 chains.clear();
             }
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "requires the bundled Windows CLI and the upstream ETL fixture"]
+    fn reads_fps_from_presentmon_process() {
+        let executable = PathBuf::from(std::env::var_os("PERS_SMOKE_PRESENTMON").unwrap());
+        let fixture = std::env::var_os("PERS_SMOKE_ETL").unwrap();
+        let image = std::env::var_os("PERS_SMOKE_IMAGE").unwrap();
+        let pid = std::env::var("PERS_SMOKE_PID").unwrap().parse().unwrap();
+        let output = capture_command(&executable, &session_name(), &image)
+            .arg("--etl_file")
+            .arg(fixture)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let latest = Arc::new(Mutex::new(None));
+        consume(
+            BufReader::new(output.stdout.as_slice()),
+            pid,
+            Arc::clone(&latest),
+        );
+        let sample = latest.lock().unwrap();
+        assert!(
+            sample
+                .as_ref()
+                .is_some_and(|value| value.fps.is_finite() && value.fps > 0.0),
+            "No FPS for PID {pid}: {}",
+            String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(800)])
+        );
     }
 }
 
@@ -337,4 +412,22 @@ mod permission_tests {
         ));
         assert!(!permission_denied("error: invalid --session_name."));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn present_csv_reads_frame_times_for_only_the_selected_pid() {
+    let mut csv = PresentCsv::new(314);
+    assert!(
+        csv.frame("Application,ProcessID,SwapChainAddress,msBetweenPresents")
+            .is_none()
+    );
+    assert!(csv.frame("javaw.exe,42,0x1,12").is_none());
+    assert!(csv.frame("javaw.exe,314,0x2,NA").is_none());
+    assert_eq!(csv.frame("my,game.exe,314,0x3,8.0"), Some(("0x3", 8.0)));
+    assert!(
+        csv.frame("Application,ProcessID,SwapChainAddress,FrameTime")
+            .is_none()
+    );
+    assert_eq!(csv.frame("game.exe,314,0x4,16.0"), Some(("0x4", 16.0)));
 }

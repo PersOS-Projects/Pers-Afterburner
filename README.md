@@ -25,7 +25,7 @@ Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a su
 
 ### Windows
 
-Select a running game or application to start a per-process PresentMon capture, or leave game selection on automatic to follow the first detected game. The Windows ZIP includes the official PresentMon CLI. For a source build, put the [PresentMon 2.3.1 executable](https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1) beside the app as `PresentMon.exe`, or set `PERS_PRESENTMON` to its absolute path for a standard-user session. Administrator sessions use the copy beside the app.
+Select a running game or application to start a per-process PresentMon capture, or leave game selection on automatic to follow the focused window. Switching to the dashboard keeps the last target. The Windows ZIP includes the official PresentMon CLI. For a source build, put the [PresentMon 2.3.1 executable](https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1) beside the app as `PresentMon.exe`, or set `PERS_PRESENTMON` to its absolute path for a standard-user session. Administrator sessions use the copy beside the app.
 
 Windows ETW capture requires permission to record performance counters. If capture is denied, choose **Restart as administrator** in Pers Afterburner and approve the Windows prompt, then return to the game. To capture as a standard user, ask the PC administrator to add your Windows account to **Performance Log Users**, then sign out and back in. Graphics API, driver, and presentation mode affect capture coverage. Some OpenGL games, including Minecraft Java on some configurations, may be detected without yielding frame events.
 

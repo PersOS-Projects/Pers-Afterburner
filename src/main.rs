@@ -77,7 +77,7 @@ struct Dashboard {
     search: String,
     manual: String,
     selection: Option<(u32, u64)>,
-    last_game: Option<(u32, u64)>,
+    last_target: Option<(u32, u64)>,
     window_tracker: overlay::WindowTracker,
     foreground: Option<overlay::Foreground>,
     foreground_checked: Option<Instant>,
@@ -99,21 +99,15 @@ struct Dashboard {
 fn pick_target<'a>(
     apps: &'a [AppProcess],
     selection: Option<(u32, u64)>,
-    last_game: Option<(u32, u64)>,
+    last_target: Option<(u32, u64)>,
     foreground_pid: Option<u32>,
 ) -> Option<&'a AppProcess> {
     match selection {
         Some(identity) => apps.iter().find(|app| app.identity() == identity),
-        None => apps
-            .iter()
-            .find(|app| last_game == Some(app.identity()))
-            .or_else(|| apps.iter().find(|app| app.game.is_some()))
-            .or_else(|| {
-                // Games outside the known list still present frames; follow the
-                // focused window so capture is not limited to that list.
-                let pid = foreground_pid?;
-                apps.iter().find(|app| app.pid == pid)
-            }),
+        None => foreground_pid
+            .and_then(|pid| apps.iter().find(|app| app.pid == pid))
+            .or_else(|| apps.iter().find(|app| last_target == Some(app.identity())))
+            .or_else(|| apps.iter().find(|app| app.game.is_some())),
     }
 }
 
@@ -146,7 +140,7 @@ impl Dashboard {
             selection: windows::resumed_target(),
             #[cfg(not(windows))]
             selection: None,
-            last_game: None,
+            last_target: None,
             #[cfg(windows)]
             window_tracker: overlay::WindowTracker,
             #[cfg(target_os = "linux")]
@@ -173,8 +167,8 @@ impl Dashboard {
         pick_target(
             &system.apps,
             self.selection,
-            self.last_game,
-            self.foreground.map(|window| window.pid),
+            self.last_target,
+            self.focused_app(system).map(|app| app.pid),
         )
     }
 
@@ -187,15 +181,32 @@ impl Dashboard {
         }
         self.foreground_checked = Some(Instant::now());
         self.foreground = self.window_tracker.foreground();
-        if let Some(window) = self.foreground
+        if let Some(app) = self.focused_app(system) {
+            self.last_target = Some(app.identity());
+        }
+    }
+
+    fn focused_app<'a>(&self, system: &'a SystemStats) -> Option<&'a AppProcess> {
+        let pid = self.foreground?.pid;
+        #[cfg(target_os = "linux")]
+        if is_gamescope(pid, system)
             && let Some(game) = system
                 .apps
                 .iter()
-                .filter(|app| app.game.is_some())
-                .find(|app| window_matches(window.pid, app, system))
+                .find(|app| app.game.is_some() && window_matches(pid, app, system))
         {
-            self.last_game = Some(game.identity());
+            return Some(game);
         }
+        system.apps.iter().find(|app| {
+            app.pid == pid
+                && !matches!(
+                    app.image.to_ascii_lowercase().as_str(),
+                    "explorer.exe"
+                        | "shellexperiencehost.exe"
+                        | "searchhost.exe"
+                        | "startmenuexperiencehost.exe"
+                )
+        })
     }
 
     fn show_overlay(&self, ctx: &egui::Context, system: &SystemStats, graphics: &GraphicsStats) {
@@ -234,7 +245,8 @@ impl Dashboard {
     fn sample_fps(&mut self, system: &SystemStats) {
         #[cfg(windows)]
         {
-            let target = self.selected(system).map(AppProcess::identity);
+            let selected = self.selected(system);
+            let target = selected.map(AppProcess::identity);
             let running = self.capture.as_ref().map(|capture| capture.target);
             let retry_due = self.retry_at.is_some_and(|at| Instant::now() >= at);
             if running != target
@@ -251,8 +263,14 @@ impl Dashboard {
                 self.retry_at = None;
                 self.capture_permission_denied = false;
                 self.capture_dialog_message = None;
-                if let Some(target) = target {
-                    match fps::Capture::start(target) {
+                if let Some(selected) = selected {
+                    let target = selected.identity();
+                    let image = selected
+                        .executable
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .unwrap_or_else(|| std::ffi::OsStr::new(&selected.image));
+                    match fps::Capture::start(target, image) {
                         Ok(capture) => self.capture = Some(capture),
                         Err(error) => {
                             self.capture_status = error;
@@ -278,6 +296,12 @@ impl Dashboard {
                         self.fps = value;
                         self.capture_status = if value.is_some() {
                             "PresentMon · presented FPS".into()
+                        } else if capture.waiting_too_long() {
+                            format!(
+                                "No frame events from {} (PID {}).",
+                                selected.map_or("the selected app", AppProcess::label),
+                                capture.target.0
+                            )
                         } else {
                             "Waiting for frame events from the selected process.".into()
                         };
@@ -528,7 +552,10 @@ impl Dashboard {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&self.capture_status).color(MUTED));
                     #[cfg(windows)]
-                    if self.failed_capture.is_some() && !self.capture_permission_denied && ui.button("Retry capture").clicked() {
+                    if !self.capture_permission_denied
+                        && (self.failed_capture.is_some() || self.capture.as_ref().is_some_and(|capture| self.fps.is_none() && capture.waiting_too_long()))
+                        && ui.button("Retry capture").clicked()
+                    {
                         retry = true;
                     }
                     #[cfg(target_os = "linux")]
@@ -550,6 +577,7 @@ impl Dashboard {
         }
         #[cfg(windows)]
         if retry {
+            self.capture = None;
             self.failed_capture = None;
             self.retry_at = None;
         }
@@ -1044,10 +1072,10 @@ mod tests {
     }
 
     #[test]
-    fn known_games_are_picked_before_the_focused_window() {
+    fn focused_window_wins_over_a_known_game_in_the_background() {
         let apps = vec![app(10, 1, Some("Known Game")), app(20, 2, None)];
-        let picked = pick_target(&apps, None, None, Some(20)).unwrap();
-        assert_eq!(picked.pid, 10);
+        let picked = pick_target(&apps, None, Some((10, 1)), Some(20)).unwrap();
+        assert_eq!(picked.pid, 20);
     }
 
     #[test]
@@ -1055,6 +1083,15 @@ mod tests {
         let apps = vec![app(20, 2, None), app(30, 3, None)];
         let picked = pick_target(&apps, None, None, Some(30)).unwrap();
         assert_eq!(picked.pid, 30);
+    }
+
+    #[test]
+    fn opening_the_dashboard_keeps_the_previous_target() {
+        let apps = vec![app(10, 1, Some("Known Game")), app(20, 2, None)];
+        assert_eq!(
+            pick_target(&apps, None, Some((20, 2)), None).unwrap().pid,
+            20
+        );
     }
 
     #[test]
