@@ -191,6 +191,19 @@ fn stdout(result: io::Result<Output>) -> Option<String> {
 }
 
 fn nvidia_metrics() -> Vec<Gpu> {
+    #[cfg(windows)]
+    let mut command = {
+        let trusted =
+            crate::windows::system_directory().map(|directory| directory.join("nvidia-smi.exe"));
+        if let Some(executable) = trusted.filter(|path| path.is_file()) {
+            background_command(executable)
+        } else if crate::windows::elevated() {
+            return Vec::new();
+        } else {
+            background_command("nvidia-smi")
+        }
+    };
+    #[cfg(not(windows))]
     let mut command = background_command("nvidia-smi");
     command.args([
         "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,clocks.gr",
@@ -223,11 +236,11 @@ fn nvidia_metrics() -> Vec<Gpu> {
 
 #[cfg(windows)]
 fn powershell(script: &str) -> Option<String> {
-    let path = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)?
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let system = crate::windows::system_directory()?;
+    let powershell = system.join(r"WindowsPowerShell\v1.0");
     stdout(
-        background_command(path)
+        background_command(powershell.join("powershell.exe"))
+            .env("PSModulePath", powershell.join("Modules"))
             .args([
                 "-NoLogo",
                 "-NoProfile",

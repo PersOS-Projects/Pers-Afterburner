@@ -52,6 +52,7 @@ impl Corner {
 pub struct OverlaySettings {
     pub enabled: bool,
     pub corner: Corner,
+    pub readings: Option<OverlayReadings>,
 }
 
 impl Default for OverlaySettings {
@@ -59,7 +60,68 @@ impl Default for OverlaySettings {
         Self {
             enabled: true,
             corner: Corner::TopLeft,
+            readings: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct OverlayReadings {
+    pub fps: bool,
+    pub frame_time: bool,
+    pub fps_graph: bool,
+    pub gpu_load: bool,
+    pub gpu_temperature: bool,
+    pub vram: bool,
+    pub cpu_load: bool,
+    pub cpu_clock: bool,
+    pub cpu_temperature: bool,
+    pub ram: bool,
+    pub os: bool,
+}
+
+impl Default for OverlayReadings {
+    fn default() -> Self {
+        Self::from_dashboard(&HiddenMetrics::default())
+    }
+}
+
+impl OverlayReadings {
+    pub fn from_dashboard(hidden: &HiddenMetrics) -> Self {
+        Self {
+            fps: !hidden.fps,
+            frame_time: !hidden.fps,
+            fps_graph: !hidden.fps,
+            gpu_load: !hidden.gpu,
+            gpu_temperature: !hidden.gpu,
+            vram: !hidden.gpu,
+            cpu_load: !hidden.cpu,
+            cpu_clock: !hidden.cpu,
+            cpu_temperature: !hidden.cpu,
+            ram: !hidden.ram,
+            os: true,
+        }
+    }
+
+    pub fn controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        for (reading, label) in [
+            (&mut self.fps, "FPS"),
+            (&mut self.frame_time, "Frame time"),
+            (&mut self.fps_graph, "FPS graph"),
+            (&mut self.gpu_load, "GPU usage"),
+            (&mut self.gpu_temperature, "GPU temperature"),
+            (&mut self.vram, "VRAM usage"),
+            (&mut self.cpu_load, "CPU usage"),
+            (&mut self.cpu_clock, "CPU clock"),
+            (&mut self.cpu_temperature, "CPU temperature"),
+            (&mut self.ram, "RAM usage"),
+            (&mut self.os, "Operating system"),
+        ] {
+            changed |= ui.checkbox(reading, label).changed();
+        }
+        changed
     }
 }
 
@@ -253,15 +315,19 @@ pub struct Display<'a> {
     pub history: &'a VecDeque<Option<f32>>,
     pub system: &'a SystemStats,
     pub graphics: &'a GraphicsStats,
-    pub metrics: &'a HiddenMetrics,
+    pub metrics: OverlayReadings,
+    pub fps_unavailable: &'static str,
 }
 
 impl Display<'_> {
     pub fn show(&self, ctx: &egui::Context, target: Foreground, corner: Corner) {
         let rows = self.rows();
+        if rows.is_empty() && !self.metrics.fps_graph {
+            return;
+        }
         let size = egui::vec2(
             270.0,
-            18.0 * rows.len() as f32 + 22.0 + if self.metrics.fps { 0.0 } else { 23.0 },
+            18.0 * rows.len() as f32 + 22.0 + if self.metrics.fps_graph { 23.0 } else { 0.0 },
         );
         if target.width < 100 || target.height < 80 {
             return;
@@ -316,7 +382,7 @@ impl Display<'_> {
                             );
                         });
                     }
-                    if !self.metrics.fps {
+                    if self.metrics.fps_graph {
                         self.chart(ui);
                     }
                 });
@@ -325,17 +391,21 @@ impl Display<'_> {
 
     fn rows(&self) -> Vec<(&'static str, String, Color32)> {
         let mut rows = Vec::new();
-        if !self.metrics.fps {
-            rows.push((
-                "FPS",
-                self.fps.map_or_else(
-                    || "—".into(),
-                    |fps| format!("{fps:.0}  /  {:.1} ms", 1000.0 / fps),
-                ),
-                MINT,
-            ));
+        let unavailable = self.fps_unavailable;
+        let fps = self.fps.filter(|value| value.is_finite() && *value > 0.0);
+        if self.metrics.fps || self.metrics.frame_time {
+            let (label, text) = match (self.metrics.fps, self.metrics.frame_time, fps) {
+                (true, true, Some(value)) => {
+                    ("FPS", format!("{value:.0}  /  {:.1} ms", 1000.0 / value))
+                }
+                (true, _, Some(value)) => ("FPS", format!("{value:.0}")),
+                (false, _, Some(value)) => ("Frame time", format!("{:.1} ms", 1000.0 / value)),
+                (true, _, None) => ("FPS", unavailable.into()),
+                (false, _, None) => ("Frame time", unavailable.into()),
+            };
+            rows.push((label, text, MINT));
         }
-        if !self.metrics.gpu {
+        if self.metrics.gpu_load || self.metrics.gpu_temperature || self.metrics.vram {
             let gpu = self
                 .graphics
                 .adapters
@@ -345,41 +415,51 @@ impl Display<'_> {
                 .and_then(|gpu| gpu.load)
                 .or(self.graphics.busiest_engine);
             let mut parts = Vec::new();
-            if let Some(load) = load {
-                parts.push(format!("{load:.0}%"));
+            if self.metrics.gpu_load {
+                parts.push(load.map_or("— %".into(), |load| format!("{load:.0}%")));
             }
-            if let Some(temp) = gpu.and_then(|gpu| gpu.temp) {
-                parts.push(format!("{temp:.0} °C"));
+            if self.metrics.gpu_temperature {
+                parts.push(
+                    gpu.and_then(|gpu| gpu.temp)
+                        .map_or("— °C".into(), |temp| format!("{temp:.0} °C")),
+                );
             }
-            if let Some(vram) = gpu.and_then(|gpu| gpu.vram_used) {
-                parts.push(format!("{} VRAM", gib(vram)));
+            if self.metrics.vram {
+                parts.push(
+                    gpu.and_then(|gpu| gpu.vram_used)
+                        .map_or("— VRAM".into(), |vram| format!("{} VRAM", gib(vram))),
+                );
             }
-            rows.push((
-                "GPU",
-                if parts.is_empty() {
-                    "—".into()
+            rows.push(("GPU", parts.join("  "), LILAC));
+        }
+        if self.metrics.cpu_load || self.metrics.cpu_clock || self.metrics.cpu_temperature {
+            let mut parts = Vec::new();
+            if self.metrics.cpu_load {
+                let text = if self.system.cpu_name.is_empty() {
+                    "— %".into()
                 } else {
-                    parts.join("  ")
-                },
-                LILAC,
-            ));
+                    format!("{:.0}%", self.system.cpu)
+                };
+                parts.push(text);
+            }
+            if self.metrics.cpu_clock {
+                let text = if self.system.cpu_mhz == 0 {
+                    "— MHz".into()
+                } else {
+                    format!("{} MHz", self.system.cpu_mhz)
+                };
+                parts.push(text);
+            }
+            if self.metrics.cpu_temperature {
+                parts.push(
+                    self.system
+                        .cpu_temp
+                        .map_or("— °C".into(), |temp| format!("{temp:.0} °C")),
+                );
+            }
+            rows.push(("CPU", parts.join("  "), BLUE));
         }
-        if !self.metrics.cpu {
-            let detail = if self.system.cpu_name.is_empty() {
-                "—".into()
-            } else {
-                let mut detail = format!("{:.0}%", self.system.cpu);
-                if self.system.cpu_mhz > 0 {
-                    detail.push_str(&format!("  {} MHz", self.system.cpu_mhz));
-                }
-                if let Some(temp) = self.system.cpu_temp {
-                    detail.push_str(&format!("  {temp:.0} °C"));
-                }
-                detail
-            };
-            rows.push(("CPU", detail, BLUE));
-        }
-        if !self.metrics.ram {
+        if self.metrics.ram {
             let detail = if self.system.ram_total == 0 {
                 "—".into()
             } else {
@@ -391,7 +471,7 @@ impl Display<'_> {
             };
             rows.push(("RAM", detail, MINT));
         }
-        if !self.system.os.is_empty() {
+        if self.metrics.os && !self.system.os.is_empty() {
             rows.push((
                 "OS",
                 self.system
@@ -434,5 +514,48 @@ impl Display<'_> {
             }
             last = point;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_can_show_frame_time_without_fps_or_hardware_rows() {
+        let options: OverlayReadings = serde_json::from_str(
+            r#"{
+            "fps": false, "frame_time": true, "fps_graph": false,
+            "gpu_load": false, "gpu_temperature": false, "vram": false,
+            "cpu_load": false, "cpu_clock": false, "cpu_temperature": false,
+            "ram": false, "os": false
+        }"#,
+        )
+        .unwrap();
+        let hidden = HiddenMetrics {
+            fps: true,
+            gpu: true,
+            cpu: true,
+            ram: true,
+        };
+        let old = OverlayReadings::from_dashboard(&hidden);
+        assert!(!old.fps && !old.frame_time && !old.fps_graph);
+        let display = Display {
+            fps: Some(125.0),
+            history: &VecDeque::new(),
+            system: &SystemStats::default(),
+            graphics: &GraphicsStats::default(),
+            metrics: options,
+            fps_unavailable: "Permission needed",
+        };
+        assert_eq!(display.rows(), vec![("Frame time", "8.0 ms".into(), MINT)]);
+        let blocked = Display {
+            fps: None,
+            ..display
+        };
+        assert_eq!(
+            blocked.rows(),
+            vec![("Frame time", "Permission needed".into(), MINT)]
+        );
     }
 }

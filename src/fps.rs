@@ -18,8 +18,14 @@ impl Reading {
     }
 }
 
+#[cfg(any(windows, test))]
+fn permission_denied(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("access denied") || message.contains("performance log users")
+}
+
 #[cfg(windows)]
-pub use windows::Capture;
+pub use windows::{Capture, CaptureError};
 
 #[cfg(windows)]
 mod windows {
@@ -34,23 +40,31 @@ mod windows {
 
     const SESSION: &str = "PersAfterburner";
 
+    pub enum CaptureError {
+        PermissionDenied,
+        Other(String),
+    }
+
     pub struct Capture {
         pub target: (u32, u64),
         executable: PathBuf,
         child: Child,
         latest: Arc<Mutex<Option<Reading>>>,
-        diagnostic: Arc<Mutex<String>>,
+        diagnostic: Option<thread::JoinHandle<(bool, String)>>,
     }
 
     impl Capture {
         pub fn start(target: (u32, u64)) -> Result<Self, String> {
-            let executable = std::env::var_os("PERS_PRESENTMON").map(PathBuf::from)
+            let custom = (!crate::windows::elevated())
+                .then(|| std::env::var_os("PERS_PRESENTMON").map(PathBuf::from))
+                .flatten();
+            let executable = custom
                 .or_else(|| {
                     let app = std::env::current_exe().ok()?;
                     Some(app.parent()?.join("PresentMon.exe"))
                 })
                 .filter(|path| path.is_absolute() && path.is_file())
-                .ok_or("PresentMon.exe is missing. Use the Windows release ZIP or set PERS_PRESENTMON.")?;
+                .ok_or("PresentMon.exe is missing. Extract the Windows release ZIP.")?;
             let mut child = background_command(&executable)
                 .args([
                     "--process_id",
@@ -75,42 +89,47 @@ mod windows {
             let latest = Arc::new(Mutex::new(None));
             let out = Arc::clone(&latest);
             thread::spawn(move || consume(BufReader::new(stdout), out));
-            let diagnostic = Arc::new(Mutex::new(String::new()));
-            let message = Arc::clone(&diagnostic);
-            thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let diagnostic = thread::spawn(move || {
+                let mut denied = false;
+                let mut last = String::new();
+                for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+                    let line = String::from_utf8_lossy(&line);
                     let line = line.trim();
-                    if !line.is_empty()
-                        && let Ok(mut text) = message.lock()
-                    {
-                        *text = line.chars().take(240).collect();
+                    denied |= permission_denied(line);
+                    if !line.is_empty() {
+                        last = line.chars().take(240).collect();
                     }
                 }
+                (denied, last)
             });
             Ok(Self {
                 target,
                 executable,
                 child,
                 latest,
-                diagnostic,
+                diagnostic: Some(diagnostic),
             })
         }
 
-        pub fn poll(&mut self) -> Result<Option<f32>, String> {
-            if let Some(status) = self.child.try_wait().map_err(|error| error.to_string())? {
-                let message = self
+        pub fn poll(&mut self) -> Result<Option<f32>, CaptureError> {
+            if let Some(status) = self
+                .child
+                .try_wait()
+                .map_err(|error| CaptureError::Other(error.to_string()))?
+            {
+                let (denied, message) = self
                     .diagnostic
-                    .lock()
-                    .map(|message| message.clone())
+                    .take()
+                    .and_then(|worker| worker.join().ok())
                     .unwrap_or_default();
-                if message.to_ascii_lowercase().contains("denied") {
-                    return Err("PresentMon access denied. Windows requires Performance Log Users membership.".into());
+                if denied {
+                    return Err(CaptureError::PermissionDenied);
                 }
-                return Err(if message.is_empty() {
+                return Err(CaptureError::Other(if message.is_empty() {
                     format!("PresentMon stopped ({status}).")
                 } else {
                     format!("PresentMon stopped: {message}")
-                });
+                }));
             }
             Ok(self
                 .latest
@@ -285,5 +304,21 @@ mod linux {
             writer.write_all(b"0.25\nfps=nan\n").unwrap();
             assert_eq!(capture.poll().unwrap(), Some(120.25));
         }
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::permission_denied;
+
+    #[test]
+    fn recognizes_both_presentmon_permission_messages() {
+        assert!(permission_denied(
+            "error: failed to start trace session: access denied."
+        ));
+        assert!(permission_denied(
+            r#""Performance Log Users" user group. View the readme for more details."#
+        ));
+        assert!(!permission_denied("error: invalid --session_name."));
     }
 }

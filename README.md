@@ -15,7 +15,7 @@ Get the Windows x64 ZIP or Linux x64 TAR.GZ from [GitHub Releases](https://githu
 
 ## Game overlay
 
-Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a supported game and the overlay will appear in the chosen corner. To use it with another game or program, select its running process under **Applications → All running**. The **Metrics** menu controls which readings are shown. The overlay follows the selected game window and hides when you switch away.
+Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a supported game and the overlay will appear in the chosen corner. To use it with another game or program, select its running process under **Applications → All running**. Use **Game overlay → Overlay readings** to pick FPS, frame time, FPS graph, GPU usage and temperature, VRAM, CPU readings, RAM, or OS individually. **Metrics** controls the desktop dashboard cards. The overlay follows the selected game window and hides when you switch away.
 
 - Use windowed or borderless mode. The overlay is a separate desktop window and requires the desktop compositor to draw above the game.
 - On Linux, log in to an X11 desktop session for the overlay. Start the game with the Gamescope launch option below to show the session's FPS in the overlay. Hardware readings work in ordinary X11 game windows too.
@@ -25,9 +25,9 @@ Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a su
 
 ### Windows
 
-Select a running game or application to start a per-process PresentMon capture, or leave game selection on automatic to follow the first detected game. The Windows ZIP includes the official PresentMon CLI. For a source build, put the [PresentMon 2.3.1 executable](https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1) beside the app as `PresentMon.exe`, or set `PERS_PRESENTMON` to its absolute path.
+Select a running game or application to start a per-process PresentMon capture, or leave game selection on automatic to follow the first detected game. The Windows ZIP includes the official PresentMon CLI. For a source build, put the [PresentMon 2.3.1 executable](https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1) beside the app as `PresentMon.exe`, or set `PERS_PRESENTMON` to its absolute path for a standard-user session. Administrator sessions use the copy beside the app.
 
-Windows ETW capture requires permission to record performance counters. If capture is denied, use a Windows account in the **Performance Log Users** group and sign out and back in after any group change. Graphics API, driver, and presentation mode affect capture coverage. Some OpenGL games, including Minecraft Java on some configurations, may be detected without yielding frame events.
+Windows ETW capture requires permission to record performance counters. If capture is denied, choose **Restart as administrator** in Pers Afterburner and approve the Windows prompt, then return to the game. To capture as a standard user, ask the PC administrator to add your Windows account to **Performance Log Users**, then sign out and back in. Graphics API, driver, and presentation mode affect capture coverage. Some OpenGL games, including Minecraft Java on some configurations, may be detected without yielding frame events.
 
 ### Linux
 

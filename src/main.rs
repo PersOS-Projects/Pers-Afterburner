@@ -4,6 +4,8 @@ mod fps;
 mod overlay;
 mod processes;
 mod telemetry;
+#[cfg(windows)]
+mod windows;
 
 use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, RichText, Stroke, Vec2};
 use processes::{AppProcess, Settings, TrackedApp};
@@ -81,6 +83,10 @@ struct Dashboard {
     capture_status: String,
     #[cfg(windows)]
     failed_capture: Option<(u32, u64)>,
+    #[cfg(windows)]
+    capture_permission_denied: bool,
+    #[cfg(windows)]
+    capture_dialog_message: Option<String>,
     fps: Option<f32>,
     history: VecDeque<Option<f32>>,
     last_sample: Option<Instant>,
@@ -88,7 +94,11 @@ struct Dashboard {
 
 impl Dashboard {
     fn new() -> Self {
-        let (settings, settings_message) = Settings::load();
+        let (mut settings, settings_message) = Settings::load();
+        settings
+            .overlay
+            .readings
+            .get_or_insert_with(|| overlay::OverlayReadings::from_dashboard(&settings.metrics));
         #[cfg(target_os = "linux")]
         let (capture, capture_status) = match fps::Capture::start() {
             Ok(capture) => (Some(capture), "Waiting for a Gamescope session.".into()),
@@ -107,6 +117,9 @@ impl Dashboard {
             filter: Filter::Games,
             search: String::new(),
             manual: String::new(),
+            #[cfg(windows)]
+            selection: windows::resumed_target(),
+            #[cfg(not(windows))]
             selection: None,
             last_game: None,
             #[cfg(windows)]
@@ -119,6 +132,10 @@ impl Dashboard {
             capture_status,
             #[cfg(windows)]
             failed_capture: None,
+            #[cfg(windows)]
+            capture_permission_denied: false,
+            #[cfg(windows)]
+            capture_dialog_message: None,
             fps: None,
             history: VecDeque::new(),
             last_sample: None,
@@ -175,7 +192,15 @@ impl Dashboard {
                 },
                 system,
                 graphics,
-                metrics: &self.settings.metrics,
+                metrics: self.settings.overlay.readings.unwrap_or_default(),
+                #[cfg(windows)]
+                fps_unavailable: if self.capture_permission_denied {
+                    "Permission needed"
+                } else {
+                    "—"
+                },
+                #[cfg(not(windows))]
+                fps_unavailable: "—",
             };
             display.show(ctx, window, self.settings.overlay.corner);
         }
@@ -193,6 +218,8 @@ impl Dashboard {
                 self.fps = None;
                 self.capture_status = String::new();
                 self.failed_capture = None;
+                self.capture_permission_denied = false;
+                self.capture_dialog_message = None;
                 if let Some(target) = target {
                     match fps::Capture::start(target) {
                         Ok(capture) => self.capture = Some(capture),
@@ -205,6 +232,8 @@ impl Dashboard {
             }
             if target.is_none() {
                 self.failed_capture = None;
+                self.capture_permission_denied = false;
+                self.capture_dialog_message = None;
                 self.capture_status = if self.selection.is_some() {
                     "Selected process has exited.".into()
                 } else {
@@ -224,7 +253,14 @@ impl Dashboard {
                         self.failed_capture = Some(capture.target);
                         self.capture = None;
                         self.fps = None;
-                        self.capture_status = error;
+                        match error {
+                            fps::CaptureError::PermissionDenied => {
+                                self.capture_permission_denied = true;
+                                self.capture_status =
+                                    "FPS capture needs Windows permission.".into();
+                            }
+                            fps::CaptureError::Other(message) => self.capture_status = message,
+                        }
                     }
                 }
             }
@@ -307,6 +343,41 @@ impl Dashboard {
         self.save_settings();
     }
 
+    #[cfg(windows)]
+    fn capture_permission_notice(&mut self, ui: &mut egui::Ui) {
+        if !self.capture_permission_denied {
+            return;
+        }
+        let elevated = windows::elevated();
+        let restart = ui
+            .horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(if elevated {
+                        "Windows denied FPS capture even with administrator access."
+                    } else {
+                        "Windows blocked FPS capture."
+                    })
+                    .color(LILAC),
+                );
+                !elevated && ui.button("Restart as administrator").clicked()
+            })
+            .inner;
+        ui.label(RichText::new(if elevated {
+            "Ask your Windows administrator to check performance logging permissions."
+        } else {
+            "Approve the Windows prompt, then return to the game. Performance Log Users membership also grants capture access."
+        }).color(MUTED));
+        if restart {
+            match windows::restart_elevated(self.selection) {
+                Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(message) => self.capture_dialog_message = Some(message),
+            }
+        }
+        if let Some(message) = &self.capture_dialog_message {
+            ui.label(RichText::new(message).color(LILAC));
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui, system: &SystemStats) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("◈").size(31.0).color(MINT));
@@ -347,6 +418,14 @@ impl Dashboard {
                             });
                     });
                     if available {
+                        ui.menu_button("Overlay readings", |ui| {
+                            let fields = self
+                                .settings
+                                .overlay
+                                .readings
+                                .get_or_insert_with(Default::default);
+                            changed |= fields.controls(ui);
+                        });
                         ui.label("Use windowed or borderless mode.");
                         ui.label("For other apps, select their process under Applications.");
                     } else {
@@ -413,7 +492,7 @@ impl Dashboard {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&self.capture_status).color(MUTED));
                     #[cfg(windows)]
-                    if self.failed_capture.is_some() && ui.button("Retry capture").clicked() {
+                    if self.failed_capture.is_some() && !self.capture_permission_denied && ui.button("Retry capture").clicked() {
                         retry = true;
                     }
                     #[cfg(target_os = "linux")]
@@ -711,6 +790,8 @@ impl eframe::App for Dashboard {
             )
             .show(ctx, |ui| {
                 self.header(ui, &system);
+                #[cfg(windows)]
+                self.capture_permission_notice(ui);
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical()
                     .id_salt("dashboard")
