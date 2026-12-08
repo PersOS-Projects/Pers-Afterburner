@@ -1,6 +1,6 @@
 # Pers Afterburner
 
-Pers Afterburner is a Rust desktop monitor for Windows and Linux. It shows the OS and architecture, CPU load and clock, memory usage, available GPU sensors, and measured game FPS. All readings appear inside the app window.
+Pers Afterburner is a Rust desktop monitor for Windows and Linux. It shows the OS and architecture, CPU load and clock, memory usage, available GPU sensors, and measured game FPS. The app also shows these readings in a click-through game overlay.
 
 ## Download
 
@@ -12,6 +12,14 @@ Get the Windows x64 ZIP or Linux x64 TAR.GZ from [GitHub Releases](https://githu
 - **Applications → All running** lists inspectable processes. Select one to see its CPU, memory, and PID. Choose **Track** to save an executable or enter a process name manually under **Tracked**. Your list and dashboard metric choices are saved locally.
 - **Metrics** controls which cards are visible. Missing metrics show a dash when a driver or sensor cannot supply data.
 - NVIDIA readings come from the driver’s `nvidia-smi` tool. Linux also reads DRM and hwmon sensors. Windows exposes GPU engine utilization through WDDM performance counters, with detailed temperature and VRAM readings for NVIDIA cards that expose them.
+
+## Game overlay
+
+Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a supported game and the overlay will appear in the chosen corner. To use it with another game or program, select its running process under **Applications → All running**. The **Metrics** menu controls which readings are shown. The overlay follows the selected game window and hides when you switch away.
+
+- Use windowed or borderless mode. The overlay is a separate desktop window and requires the desktop compositor to draw above the game.
+- On Linux, log in to an X11 desktop session for the overlay. Start the game with the Gamescope launch option below to show the session's FPS in the overlay. Hardware readings work in ordinary X11 game windows too.
+- On Windows, the included PresentMon CLI provides FPS for supported games. If the driver or game provides no frame events, the FPS row shows a dash.
 
 ## FPS
 

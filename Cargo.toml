@@ -1,6 +1,6 @@
 [package]
 name = "pers-afterburner"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Desktop game and hardware monitor"
@@ -16,3 +16,7 @@ sysinfo = { version = "0.35", default-features = false, features = ["system", "c
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 tempfile = "3"
+x11rb = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

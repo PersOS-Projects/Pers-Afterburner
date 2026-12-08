@@ -62,7 +62,6 @@ mod windows {
                     "--v1_metrics",
                     "--no_track_input",
                     "--no_track_gpu",
-                    "--no_track_display",
                     "--output_stdout",
                     "--no_console_stats",
                 ])
@@ -139,7 +138,8 @@ mod windows {
         let mut columns = None;
         let mut chains: HashMap<String, (u32, f64)> = HashMap::new();
         let mut since = Instant::now();
-        for row in reader.lines().map_while(Result::ok) {
+        for row in reader.split(b'\n').map_while(Result::ok) {
+            let row = String::from_utf8_lossy(&row);
             let values: Vec<_> = row.split(',').map(str::trim).collect();
             if let (Some(chain), Some(frame)) = (
                 values

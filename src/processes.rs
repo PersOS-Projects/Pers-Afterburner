@@ -6,6 +6,8 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 #[derive(Clone, Debug)]
 pub struct AppProcess {
     pub pid: u32,
+    #[cfg(target_os = "linux")]
+    pub parent: Option<u32>,
     pub start: u64,
     pub image: String,
     pub executable: Option<PathBuf>,
@@ -29,6 +31,7 @@ impl AppProcess {
 pub struct Settings {
     pub tracked: Vec<TrackedApp>,
     pub metrics: HiddenMetrics,
+    pub overlay: crate::overlay::OverlaySettings,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -180,6 +183,8 @@ pub fn collect(system: &mut System) -> Vec<AppProcess> {
             });
             Some(AppProcess {
                 pid,
+                #[cfg(target_os = "linux")]
+                parent: process.parent().map(|pid| pid.as_u32()),
                 start: process.start_time(),
                 image,
                 executable: process.exe().map(PathBuf::from),

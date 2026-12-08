@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod fps;
+mod overlay;
 mod processes;
 mod telemetry;
 
@@ -24,7 +25,9 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1040.0, 780.0])
-            .with_min_inner_size([620.0, 510.0]),
+            .with_min_inner_size([620.0, 510.0])
+            // Child viewports share the root GL configuration and need an alpha channel.
+            .with_transparent(true),
         ..Default::default()
     };
     eframe::run_native(
@@ -70,6 +73,10 @@ struct Dashboard {
     search: String,
     manual: String,
     selection: Option<(u32, u64)>,
+    last_game: Option<(u32, u64)>,
+    window_tracker: overlay::WindowTracker,
+    foreground: Option<overlay::Foreground>,
+    foreground_checked: Option<Instant>,
     capture: Option<fps::Capture>,
     capture_status: String,
     #[cfg(windows)]
@@ -101,6 +108,13 @@ impl Dashboard {
             search: String::new(),
             manual: String::new(),
             selection: None,
+            last_game: None,
+            #[cfg(windows)]
+            window_tracker: overlay::WindowTracker,
+            #[cfg(target_os = "linux")]
+            window_tracker: overlay::WindowTracker::connect(),
+            foreground: None,
+            foreground_checked: None,
             capture,
             capture_status,
             #[cfg(windows)]
@@ -114,7 +128,56 @@ impl Dashboard {
     fn selected<'a>(&self, system: &'a SystemStats) -> Option<&'a AppProcess> {
         match self.selection {
             Some(identity) => system.apps.iter().find(|app| app.identity() == identity),
-            None => system.apps.iter().find(|app| app.game.is_some()),
+            None => system
+                .apps
+                .iter()
+                .find(|app| self.last_game == Some(app.identity()))
+                .or_else(|| system.apps.iter().find(|app| app.game.is_some())),
+        }
+    }
+
+    fn check_foreground(&mut self, system: &SystemStats) {
+        if self
+            .foreground_checked
+            .is_some_and(|stamp| stamp.elapsed() < Duration::from_millis(100))
+        {
+            return;
+        }
+        self.foreground_checked = Some(Instant::now());
+        self.foreground = self.window_tracker.foreground();
+        if let Some(window) = self.foreground
+            && let Some(game) = system
+                .apps
+                .iter()
+                .filter(|app| app.game.is_some())
+                .find(|app| window_matches(window.pid, app, system))
+        {
+            self.last_game = Some(game.identity());
+        }
+    }
+
+    fn show_overlay(&self, ctx: &egui::Context, system: &SystemStats, graphics: &GraphicsStats) {
+        if self.settings.overlay.enabled
+            && let (Some(window), Some(app)) = (self.foreground, self.selected(system))
+            && window_matches(window.pid, app, system)
+        {
+            #[cfg(windows)]
+            let has_frame_source = true;
+            #[cfg(target_os = "linux")]
+            let has_frame_source = is_gamescope(window.pid, system);
+            let empty_history = VecDeque::new();
+            let display = overlay::Display {
+                fps: self.fps.filter(|_| has_frame_source),
+                history: if has_frame_source {
+                    &self.history
+                } else {
+                    &empty_history
+                },
+                system,
+                graphics,
+                metrics: &self.settings.metrics,
+            };
+            display.show(ctx, window, self.settings.overlay.corner);
         }
     }
 
@@ -263,6 +326,33 @@ impl Dashboard {
             ui.selectable_value(&mut self.page, Page::Applications, "Applications");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut changed = false;
+                ui.menu_button("Game overlay", |ui| {
+                    let available = self.window_tracker.available();
+                    ui.add_enabled_ui(available, |ui| {
+                        changed |= ui
+                            .checkbox(&mut self.settings.overlay.enabled, "Show in games")
+                            .changed();
+                        egui::ComboBox::from_label("Position")
+                            .selected_text(self.settings.overlay.corner.label())
+                            .show_ui(ui, |ui| {
+                                for corner in overlay::Corner::ALL {
+                                    changed |= ui
+                                        .selectable_value(
+                                            &mut self.settings.overlay.corner,
+                                            corner,
+                                            corner.label(),
+                                        )
+                                        .changed();
+                                }
+                            });
+                    });
+                    if available {
+                        ui.label("Use windowed or borderless mode.");
+                        ui.label("For other apps, select their process under Applications.");
+                    } else {
+                        ui.label("The Linux overlay requires an X11 desktop session.");
+                    }
+                });
                 ui.menu_button("Metrics", |ui| {
                     let hidden = &mut self.settings.metrics;
                     for (field, title) in [
@@ -604,8 +694,15 @@ impl eframe::App for Dashboard {
             .read()
             .map(|state| state.clone())
             .unwrap_or_default();
+        self.check_foreground(&system);
         self.sample_fps(&system);
-        ctx.request_repaint_after(Duration::from_millis(330));
+        self.show_overlay(ctx, &system, &graphics);
+        let repaint = if self.settings.overlay.enabled && self.window_tracker.available() {
+            Duration::from_millis(120)
+        } else {
+            Duration::from_millis(330)
+        };
+        ctx.request_repaint_after(repaint);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -629,6 +726,38 @@ impl eframe::App for Dashboard {
                     });
             });
     }
+}
+
+fn window_matches(pid: u32, app: &AppProcess, _system: &SystemStats) -> bool {
+    if app.pid == pid {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if is_gamescope(pid, _system) {
+            let mut parent = app.parent;
+            for _ in 0..24 {
+                let Some(next) = parent else { break };
+                if next == pid {
+                    return true;
+                }
+                parent = _system
+                    .apps
+                    .iter()
+                    .find(|process| process.pid == next)
+                    .and_then(|process| process.parent);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn is_gamescope(pid: u32, system: &SystemStats) -> bool {
+    system
+        .apps
+        .iter()
+        .any(|owner| owner.pid == pid && owner.image == "gamescope")
 }
 
 fn card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
