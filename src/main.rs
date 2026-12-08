@@ -22,6 +22,8 @@ const MUTED: Color32 = Color32::from_rgb(159, 178, 202);
 const MINT: Color32 = Color32::from_rgb(105, 235, 186);
 const BLUE: Color32 = Color32::from_rgb(112, 175, 253);
 const LILAC: Color32 = Color32::from_rgb(192, 167, 255);
+#[cfg(windows)]
+const CAPTURE_RETRY: Duration = Duration::from_secs(3);
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -84,6 +86,8 @@ struct Dashboard {
     #[cfg(windows)]
     failed_capture: Option<(u32, u64)>,
     #[cfg(windows)]
+    retry_at: Option<Instant>,
+    #[cfg(windows)]
     capture_permission_denied: bool,
     #[cfg(windows)]
     capture_dialog_message: Option<String>,
@@ -132,6 +136,8 @@ impl Dashboard {
             capture_status,
             #[cfg(windows)]
             failed_capture: None,
+            #[cfg(windows)]
+            retry_at: None,
             #[cfg(windows)]
             capture_permission_denied: false,
             #[cfg(windows)]
@@ -210,14 +216,20 @@ impl Dashboard {
         #[cfg(windows)]
         {
             let target = self.selected(system).map(AppProcess::identity);
-            if self.capture.as_ref().map(|capture| capture.target) != target
-                && (self.capture.is_some() || self.failed_capture != target)
+            let running = self.capture.as_ref().map(|capture| capture.target);
+            let retry_due = self.retry_at.is_some_and(|at| Instant::now() >= at);
+            if running != target
+                && (running.is_some() || self.failed_capture != target || retry_due)
             {
+                let target_changed = self.capture.is_some() || self.failed_capture != target;
                 self.capture = None;
-                self.history.clear();
-                self.fps = None;
+                if target_changed {
+                    self.history.clear();
+                    self.fps = None;
+                }
                 self.capture_status = String::new();
                 self.failed_capture = None;
+                self.retry_at = None;
                 self.capture_permission_denied = false;
                 self.capture_dialog_message = None;
                 if let Some(target) = target {
@@ -226,12 +238,14 @@ impl Dashboard {
                         Err(error) => {
                             self.capture_status = error;
                             self.failed_capture = Some(target);
+                            self.retry_at = Some(Instant::now() + CAPTURE_RETRY);
                         }
                     }
                 }
             }
             if target.is_none() {
                 self.failed_capture = None;
+                self.retry_at = None;
                 self.capture_permission_denied = false;
                 self.capture_dialog_message = None;
                 self.capture_status = if self.selection.is_some() {
@@ -259,7 +273,10 @@ impl Dashboard {
                                 self.capture_status =
                                     "FPS capture needs Windows permission.".into();
                             }
-                            fps::CaptureError::Other(message) => self.capture_status = message,
+                            fps::CaptureError::Other(message) => {
+                                self.capture_status = message;
+                                self.retry_at = Some(Instant::now() + CAPTURE_RETRY);
+                            }
                         }
                     }
                 }
@@ -515,6 +532,7 @@ impl Dashboard {
         #[cfg(windows)]
         if retry {
             self.failed_capture = None;
+            self.retry_at = None;
         }
         let show_cpu = !self.settings.metrics.cpu;
         let show_ram = !self.settings.metrics.ram;

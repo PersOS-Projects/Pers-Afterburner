@@ -35,10 +35,19 @@ mod windows {
     use std::io::{BufRead, BufReader};
     use std::path::PathBuf;
     use std::process::{Child, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
 
-    const SESSION: &str = "PersAfterburner";
+    static SESSIONS: AtomicU32 = AtomicU32::new(0);
+
+    fn session_name() -> String {
+        format!(
+            "PersAfterburner-{}-{}",
+            std::process::id(),
+            SESSIONS.fetch_add(1, Ordering::Relaxed)
+        )
+    }
 
     pub enum CaptureError {
         PermissionDenied,
@@ -47,6 +56,7 @@ mod windows {
 
     pub struct Capture {
         pub target: (u32, u64),
+        session: String,
         executable: PathBuf,
         child: Child,
         latest: Arc<Mutex<Option<Reading>>>,
@@ -65,12 +75,13 @@ mod windows {
                 })
                 .filter(|path| path.is_absolute() && path.is_file())
                 .ok_or("PresentMon.exe is missing. Extract the Windows release ZIP.")?;
+            let session = session_name();
             let mut child = background_command(&executable)
                 .args([
                     "--process_id",
                     &target.0.to_string(),
                     "--session_name",
-                    SESSION,
+                    session.as_str(),
                     "--stop_existing_session",
                     "--terminate_on_proc_exit",
                     "--v1_metrics",
@@ -104,6 +115,7 @@ mod windows {
             });
             Ok(Self {
                 target,
+                session,
                 executable,
                 child,
                 latest,
@@ -145,7 +157,11 @@ mod windows {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
                 let _ = background_command(&self.executable)
-                    .args(["--session_name", SESSION, "--terminate_existing_session"])
+                    .args([
+                        "--session_name",
+                        self.session.as_str(),
+                        "--terminate_existing_session",
+                    ])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
