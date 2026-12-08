@@ -67,6 +67,10 @@ jobs:
           $env:PERS_SMOKE_PID = "3976"
           cargo +stable test --locked reads_fps_from_presentmon_process -- --ignored
           if ($LASTEXITCODE -ne 0) { throw "PresentMon capture smoke test failed" }
+          cargo +stable test --locked captures_frames_from_a_windows_test_window -- --ignored
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "This runner could not capture a test window. Windows Graphics Capture needs an interactive desktop."
+          }
           Invoke-WebRequest "https://raw.githubusercontent.com/GameTechDev/PresentMon/v2.3.1/LICENSE.txt" -OutFile "dist/package/PresentMon-LICENSE.txt"
           Compress-Archive -Path "dist/package/*" -DestinationPath "dist/pers-afterburner-windows-x64.zip"
       - uses: actions/upload-artifact@v4

@@ -4,6 +4,8 @@ mod fps;
 mod overlay;
 mod processes;
 mod telemetry;
+#[cfg(any(windows, test))]
+mod window_fps;
 #[cfg(windows)]
 mod windows;
 
@@ -91,6 +93,10 @@ struct Dashboard {
     capture_permission_denied: bool,
     #[cfg(windows)]
     capture_dialog_message: Option<String>,
+    #[cfg(windows)]
+    window_fps: Option<window_fps::WindowFps>,
+    #[cfg(windows)]
+    using_window_fps: bool,
     fps: Option<f32>,
     history: VecDeque<Option<f32>>,
     last_sample: Option<Instant>,
@@ -157,6 +163,10 @@ impl Dashboard {
             capture_permission_denied: false,
             #[cfg(windows)]
             capture_dialog_message: None,
+            #[cfg(windows)]
+            window_fps: None,
+            #[cfg(windows)]
+            using_window_fps: false,
             fps: None,
             history: VecDeque::new(),
             last_sample: None,
@@ -229,6 +239,7 @@ impl Dashboard {
                 system,
                 graphics,
                 metrics: self.settings.overlay.readings.unwrap_or_default(),
+                fps_label: self.fps_label(),
                 #[cfg(windows)]
                 fps_unavailable: if self.capture_permission_denied {
                     "Permission needed"
@@ -242,9 +253,73 @@ impl Dashboard {
         }
     }
 
+    fn fps_label(&self) -> &'static str {
+        #[cfg(windows)]
+        if self.using_window_fps {
+            return "Window FPS";
+        }
+        "FPS"
+    }
+
+    #[cfg(windows)]
+    fn sample_window_fps(&mut self, selected: Option<&AppProcess>) {
+        let readings = self.settings.overlay.readings.unwrap_or_default();
+        let overlay_needs_frames = self.settings.overlay.enabled
+            && (readings.fps || readings.frame_time || readings.fps_graph);
+        let window = self.foreground.filter(|window| {
+            selected.is_some_and(|app| {
+                let java_game = window.minecraft_title
+                    && matches!(
+                        app.image.to_ascii_lowercase().as_str(),
+                        "javaw.exe" | "java.exe" | "javaw" | "java"
+                    );
+                window.pid == app.pid
+                    && (app.game.is_some() || self.selection.is_some() || java_game)
+            })
+        });
+        let handle = window.map(|window| window.handle);
+        if self.fps.is_some()
+            || self.settings.metrics.fps && !overlay_needs_frames
+            || handle.is_none()
+        {
+            self.window_fps = None;
+        } else if let Some(handle) = handle {
+            if self
+                .window_fps
+                .as_ref()
+                .is_some_and(|capture| capture.handle() != handle)
+            {
+                self.window_fps = None;
+            }
+            if self.window_fps.is_none()
+                && self
+                    .capture
+                    .as_ref()
+                    .is_none_or(fps::Capture::ready_for_window_fallback)
+            {
+                self.window_fps = Some(window_fps::WindowFps::start(handle));
+            }
+        }
+
+        let window_fps = self
+            .window_fps
+            .as_ref()
+            .and_then(window_fps::WindowFps::latest);
+        if self.using_window_fps != window_fps.is_some() {
+            self.history.clear();
+        }
+        self.using_window_fps = window_fps.is_some();
+        if let Some(fps) = window_fps {
+            self.fps = Some(fps);
+        }
+    }
+
     fn sample_fps(&mut self, system: &SystemStats) {
         #[cfg(windows)]
         {
+            if self.using_window_fps {
+                self.fps = None;
+            }
             let selected = self.selected(system);
             let target = selected.map(AppProcess::identity);
             let running = self.capture.as_ref().map(|capture| capture.target);
@@ -324,6 +399,7 @@ impl Dashboard {
                     }
                 }
             }
+            self.sample_window_fps(selected);
         }
         #[cfg(target_os = "linux")]
         {
@@ -540,7 +616,7 @@ impl Dashboard {
                             .color(MINT),
                     );
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("FPS").strong());
+                        ui.label(RichText::new(self.fps_label()).strong());
                         let timing = self.fps.map_or_else(
                             || "— ms / frame".into(),
                             |fps| format!("{:.1} ms / frame", 1000.0 / fps),
@@ -550,7 +626,17 @@ impl Dashboard {
                 });
                 draw_history(ui, &self.history);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&self.capture_status).color(MUTED));
+                    #[cfg(windows)]
+                    let status = if self.using_window_fps {
+                        std::borrow::Cow::Borrowed("Window FPS · frames delivered by Windows")
+                    } else if let Some(error) = self.window_fps.as_ref().and_then(window_fps::WindowFps::error) {
+                        std::borrow::Cow::Owned(format!("Window FPS unavailable. {error}"))
+                    } else {
+                        std::borrow::Cow::Borrowed(self.capture_status.as_str())
+                    };
+                    #[cfg(not(windows))]
+                    let status = self.capture_status.as_str();
+                    ui.label(RichText::new(status).color(MUTED));
                     #[cfg(windows)]
                     if !self.capture_permission_denied
                         && (self.failed_capture.is_some() || self.capture.as_ref().is_some_and(|capture| self.fps.is_none() && capture.waiting_too_long()))
@@ -577,6 +663,7 @@ impl Dashboard {
         }
         #[cfg(windows)]
         if retry {
+            self.window_fps = None;
             self.capture = None;
             self.failed_capture = None;
             self.retry_at = None;

@@ -128,6 +128,10 @@ impl OverlayReadings {
 #[derive(Clone, Copy, Debug)]
 pub struct Foreground {
     pub pid: u32,
+    #[cfg(windows)]
+    pub handle: isize,
+    #[cfg(windows)]
+    pub minecraft_title: bool,
     x: i32,
     y: i32,
     width: u32,
@@ -142,8 +146,8 @@ mod platform {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible,
+        FindWindowExW, GetClientRect, GetForegroundWindow, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     };
 
     #[derive(Default)]
@@ -184,8 +188,16 @@ mod platform {
                         pid = client_pid;
                     }
                 }
+                let mut title = [0_u16; 128];
+                let length = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+                let minecraft_title = length > 0
+                    && String::from_utf16_lossy(&title[..length as usize])
+                        .to_ascii_lowercase()
+                        .starts_with("minecraft");
                 Some(Foreground {
                     pid,
+                    handle: hwnd as isize,
+                    minecraft_title,
                     x: origin.x,
                     y: origin.y,
                     width: u32::try_from(rect.right - rect.left).ok()?,
@@ -317,6 +329,7 @@ pub struct Display<'a> {
     pub graphics: &'a GraphicsStats,
     pub metrics: OverlayReadings,
     pub fps_unavailable: &'static str,
+    pub fps_label: &'static str,
 }
 
 impl Display<'_> {
@@ -394,14 +407,20 @@ impl Display<'_> {
         let unavailable = self.fps_unavailable;
         let fps = self.fps.filter(|value| value.is_finite() && *value > 0.0);
         if self.metrics.fps || self.metrics.frame_time {
+            let frame_label = if self.fps_label == "Window FPS" {
+                "Window frame time"
+            } else {
+                "Frame time"
+            };
             let (label, text) = match (self.metrics.fps, self.metrics.frame_time, fps) {
-                (true, true, Some(value)) => {
-                    ("FPS", format!("{value:.0}  /  {:.1} ms", 1000.0 / value))
-                }
-                (true, _, Some(value)) => ("FPS", format!("{value:.0}")),
-                (false, _, Some(value)) => ("Frame time", format!("{:.1} ms", 1000.0 / value)),
-                (true, _, None) => ("FPS", unavailable.into()),
-                (false, _, None) => ("Frame time", unavailable.into()),
+                (true, true, Some(value)) => (
+                    self.fps_label,
+                    format!("{value:.0}  /  {:.1} ms", 1000.0 / value),
+                ),
+                (true, _, Some(value)) => (self.fps_label, format!("{value:.0}")),
+                (false, _, Some(value)) => (frame_label, format!("{:.1} ms", 1000.0 / value)),
+                (true, _, None) => (self.fps_label, unavailable.into()),
+                (false, _, None) => (frame_label, unavailable.into()),
             };
             rows.push((label, text, MINT));
         }
@@ -547,6 +566,7 @@ mod tests {
             graphics: &GraphicsStats::default(),
             metrics: options,
             fps_unavailable: "Permission needed",
+            fps_label: "FPS",
         };
         assert_eq!(display.rows(), vec![("Frame time", "8.0 ms".into(), MINT)]);
         let blocked = Display {

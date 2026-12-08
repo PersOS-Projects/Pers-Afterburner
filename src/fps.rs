@@ -6,7 +6,7 @@ pub struct Reading {
 }
 
 impl Reading {
-    fn new(fps: f32) -> Self {
+    pub(crate) fn new(fps: f32) -> Self {
         Self {
             fps,
             at: Instant::now(),
@@ -157,6 +157,10 @@ mod windows {
                 diagnostic: Some(diagnostic),
                 started: Instant::now(),
             })
+        }
+
+        pub fn ready_for_window_fallback(&self) -> bool {
+            self.started.elapsed() >= Duration::from_secs(2)
         }
 
         pub fn waiting_too_long(&self) -> bool {

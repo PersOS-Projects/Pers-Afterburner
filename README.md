@@ -19,7 +19,7 @@ Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a su
 
 - Use windowed or borderless mode. The overlay is a separate desktop window and requires the desktop compositor to draw above the game.
 - On Linux, log in to an X11 desktop session for the overlay. Start the game with the Gamescope launch option below to show the session's FPS in the overlay. Hardware readings work in ordinary X11 game windows too.
-- On Windows, the included PresentMon CLI provides FPS for supported games. If the driver or game provides no frame events, the FPS row shows a dash.
+- On Windows, the included PresentMon CLI provides FPS for supported games. If PresentMon supplies no frame events, recognized games and manually selected apps can show **Window FPS** using Windows Graphics Capture. This measures frames delivered by Windows and can be limited by the display refresh rate. The app reads frame timestamps and discards frames without reading pixel data. Windows may show its capture border while this fallback runs.
 
 ## FPS
 
@@ -27,7 +27,7 @@ Open **Game overlay** in the dashboard and turn on **Show in games**. Focus a su
 
 Select a running game or application to start a per-process PresentMon capture, or leave game selection on automatic to follow the focused window. Switching to the dashboard keeps the last target. The Windows ZIP includes the official PresentMon CLI. For a source build, put the [PresentMon 2.3.1 executable](https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1) beside the app as `PresentMon.exe`, or set `PERS_PRESENTMON` to its absolute path for a standard-user session. Administrator sessions use the copy beside the app.
 
-Windows ETW capture requires permission to record performance counters. If capture is denied, choose **Restart as administrator** in Pers Afterburner and approve the Windows prompt, then return to the game. To capture as a standard user, ask the PC administrator to add your Windows account to **Performance Log Users**, then sign out and back in. Graphics API, driver, and presentation mode affect capture coverage. Some OpenGL games, including Minecraft Java on some configurations, may be detected without yielding frame events.
+Windows ETW capture requires permission to record performance counters. If capture is denied, choose **Restart as administrator** in Pers Afterburner and approve the Windows prompt, then return to the game. To capture as a standard user, ask the PC administrator to add your Windows account to **Performance Log Users**, then sign out and back in. Graphics API, driver, and presentation mode affect capture coverage. Some OpenGL games, including Minecraft Java on some configurations, may require **Window FPS** in windowed or borderless mode.
 
 ### Linux
 
