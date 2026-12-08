@@ -1,0 +1,96 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libxi-dev libxcursor-dev libgl1-mesa-dev libwayland-dev
+      - name: Verify source and build
+        run: |
+          cargo +stable fmt --check
+          cargo +stable test --locked
+          cargo +stable build --release --locked
+      - name: Package Linux x64
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/package
+          cp target/release/pers-afterburner LICENSE README.md dist/package/
+          tar -czf dist/pers-afterburner-linux-x64.tar.gz -C dist/package .
+      - name: Package Windows x64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/package | Out-Null
+          Copy-Item target/release/pers-afterburner.exe, LICENSE, README.md dist/package
+          $path = "dist/package/PresentMon.exe"
+          Invoke-WebRequest "https://github.com/GameTechDev/PresentMon/releases/download/v2.3.1/PresentMon-2.3.1-x64.exe" -OutFile $path
+          $hash = (Get-FileHash $path -Algorithm SHA256).Hash
+          if ($hash -ne "364e5d98d4d134bd54dd25c22ed2ca2f4883f8bc3ed6502bee0c151e3436d30c") {
+            throw "PresentMon checksum mismatch"
+          }
+          Invoke-WebRequest "https://raw.githubusercontent.com/GameTechDev/PresentMon/v2.3.1/LICENSE.txt" -OutFile "dist/package/PresentMon-LICENSE.txt"
+          Compress-Archive -Path "dist/package/*" -DestinationPath "dist/pers-afterburner-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pers-afterburner-${{ matrix.platform }}-x64
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pers-afterburner-*-x64
+          merge-multiple: true
+          path: dist
+      - name: Publish new app version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag is already published."
+            exit 0
+          fi
+          test -f dist/pers-afterburner-linux-x64.tar.gz
+          test -f dist/pers-afterburner-windows-x64.zip
+          cd dist
+          sha256sum ./*.tar.gz ./*.zip > SHA256SUMS.txt
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Pers Afterburner $tag" --generate-notes ./*.zip ./*.tar.gz SHA256SUMS.txt

@@ -1,0 +1,772 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod fps;
+mod processes;
+mod telemetry;
+
+use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, RichText, Stroke, Vec2};
+use processes::{AppProcess, Settings, TrackedApp};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use telemetry::{GraphicsStats, Monitor, SystemStats};
+
+const BACKGROUND: Color32 = Color32::from_rgb(15, 20, 29);
+const SURFACE: Color32 = Color32::from_rgb(24, 32, 45);
+const EDGE: Color32 = Color32::from_rgb(45, 59, 77);
+const TEXT: Color32 = Color32::from_rgb(233, 241, 252);
+const MUTED: Color32 = Color32::from_rgb(159, 178, 202);
+const MINT: Color32 = Color32::from_rgb(105, 235, 186);
+const BLUE: Color32 = Color32::from_rgb(112, 175, 253);
+const LILAC: Color32 = Color32::from_rgb(192, 167, 255);
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1040.0, 780.0])
+            .with_min_inner_size([620.0, 510.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Pers Afterburner",
+        options,
+        Box::new(|cc| {
+            let mut style = (*cc.egui_ctx.style()).clone();
+            style.visuals = egui::Visuals::dark();
+            style.visuals.panel_fill = BACKGROUND;
+            style.visuals.window_fill = SURFACE;
+            style.visuals.override_text_color = Some(TEXT);
+            style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, EDGE);
+            style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(35, 46, 63);
+            style.visuals.selection.bg_fill = Color32::from_rgb(35, 75, 76);
+            style.visuals.selection.stroke = Stroke::new(1.0_f32, MINT);
+            style.spacing.item_spacing = Vec2::new(11.0, 9.0);
+            style.spacing.button_padding = Vec2::new(10.0, 5.0);
+            cc.egui_ctx.set_style(style);
+            Ok(Box::new(Dashboard::new()))
+        }),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Applications,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Games,
+    Tracked,
+    Running,
+}
+
+struct Dashboard {
+    monitor: Monitor,
+    settings: Settings,
+    settings_message: String,
+    page: Page,
+    filter: Filter,
+    search: String,
+    manual: String,
+    selection: Option<(u32, u64)>,
+    capture: Option<fps::Capture>,
+    capture_status: String,
+    #[cfg(windows)]
+    failed_capture: Option<(u32, u64)>,
+    fps: Option<f32>,
+    history: VecDeque<Option<f32>>,
+    last_sample: Option<Instant>,
+}
+
+impl Dashboard {
+    fn new() -> Self {
+        let (settings, settings_message) = Settings::load();
+        #[cfg(target_os = "linux")]
+        let (capture, capture_status) = match fps::Capture::start() {
+            Ok(capture) => (Some(capture), "Waiting for a Gamescope session.".into()),
+            Err(error) => (
+                None,
+                format!("Could not open the Gamescope reader: {error}"),
+            ),
+        };
+        #[cfg(windows)]
+        let (capture, capture_status) = (None, String::new());
+        Self {
+            monitor: Monitor::start(),
+            settings,
+            settings_message,
+            page: Page::Overview,
+            filter: Filter::Games,
+            search: String::new(),
+            manual: String::new(),
+            selection: None,
+            capture,
+            capture_status,
+            #[cfg(windows)]
+            failed_capture: None,
+            fps: None,
+            history: VecDeque::new(),
+            last_sample: None,
+        }
+    }
+
+    fn selected<'a>(&self, system: &'a SystemStats) -> Option<&'a AppProcess> {
+        match self.selection {
+            Some(identity) => system.apps.iter().find(|app| app.identity() == identity),
+            None => system.apps.iter().find(|app| app.game.is_some()),
+        }
+    }
+
+    fn sample_fps(&mut self, system: &SystemStats) {
+        #[cfg(windows)]
+        {
+            let target = self.selected(system).map(AppProcess::identity);
+            if self.capture.as_ref().map(|capture| capture.target) != target
+                && (self.capture.is_some() || self.failed_capture != target)
+            {
+                self.capture = None;
+                self.history.clear();
+                self.fps = None;
+                self.capture_status = String::new();
+                self.failed_capture = None;
+                if let Some(target) = target {
+                    match fps::Capture::start(target) {
+                        Ok(capture) => self.capture = Some(capture),
+                        Err(error) => {
+                            self.capture_status = error;
+                            self.failed_capture = Some(target);
+                        }
+                    }
+                }
+            }
+            if target.is_none() {
+                self.failed_capture = None;
+                self.capture_status = if self.selection.is_some() {
+                    "Selected process has exited.".into()
+                } else {
+                    "Waiting for a game or an application selection.".into()
+                };
+            } else if let Some(capture) = self.capture.as_mut() {
+                match capture.poll() {
+                    Ok(value) => {
+                        self.fps = value;
+                        self.capture_status = if value.is_some() {
+                            "PresentMon · presented FPS".into()
+                        } else {
+                            "Waiting for frame events from the selected process.".into()
+                        };
+                    }
+                    Err(error) => {
+                        self.failed_capture = Some(capture.target);
+                        self.capture = None;
+                        self.fps = None;
+                        self.capture_status = error;
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = system;
+            if let Some(capture) = self.capture.as_mut() {
+                match capture.poll() {
+                    Ok(fps) => {
+                        self.fps = fps;
+                        self.capture_status = if fps.is_some() {
+                            "Gamescope session · compositor FPS".into()
+                        } else {
+                            "Waiting for a Gamescope session or its first sample.".into()
+                        };
+                    }
+                    Err(error) => {
+                        self.fps = None;
+                        self.capture_status = format!("Gamescope reader: {error}");
+                    }
+                }
+            }
+        }
+
+        if self
+            .last_sample
+            .is_none_or(|stamp| stamp.elapsed() >= Duration::from_secs(1))
+        {
+            self.last_sample = Some(Instant::now());
+            self.history.push_back(self.fps);
+            if self.history.len() > 60 {
+                self.history.pop_front();
+            }
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_message = self
+            .settings
+            .save()
+            .err()
+            .map(|error| format!("Could not save settings: {error}"))
+            .unwrap_or_default();
+    }
+
+    fn add_manual(&mut self) {
+        let input = self.manual.trim().trim_matches('"');
+        if input.is_empty() {
+            return;
+        }
+        let path = PathBuf::from(input);
+        let Some(image) = path.file_name().and_then(|name| name.to_str()) else {
+            self.settings_message = "Enter an executable name or absolute path.".into();
+            return;
+        };
+        if !path.is_absolute() && path.components().count() > 1 {
+            self.settings_message = "Enter an absolute path or a process name.".into();
+            return;
+        }
+        let entry = TrackedApp {
+            name: image.into(),
+            image: image.into(),
+            executable: path.is_absolute().then_some(path),
+            detected_game: None,
+        };
+        self.track(entry);
+        self.manual.clear();
+    }
+
+    fn track(&mut self, entry: TrackedApp) {
+        if self.settings.tracked.iter().any(|other| {
+            other.detected_game == entry.detected_game
+                && other.executable == entry.executable
+                && other.image.eq_ignore_ascii_case(&entry.image)
+        }) {
+            return;
+        }
+        self.settings.tracked.push(entry);
+        self.save_settings();
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, system: &SystemStats) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("◈").size(31.0).color(MINT));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Pers Afterburner").size(27.0).strong());
+                let os = if system.os.is_empty() {
+                    "Reading system information…"
+                } else {
+                    &system.os
+                };
+                ui.label(RichText::new(format!("OS: {os}")).color(MUTED));
+            });
+        });
+        ui.add_space(11.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.page, Page::Overview, "Overview");
+            ui.selectable_value(&mut self.page, Page::Applications, "Applications");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut changed = false;
+                ui.menu_button("Metrics", |ui| {
+                    let hidden = &mut self.settings.metrics;
+                    for (field, title) in [
+                        (&mut hidden.fps, "FPS"),
+                        (&mut hidden.gpu, "Graphics"),
+                        (&mut hidden.cpu, "Processor"),
+                        (&mut hidden.ram, "Memory"),
+                    ] {
+                        let mut visible = !*field;
+                        if ui.checkbox(&mut visible, title).changed() {
+                            *field = !visible;
+                            changed = true;
+                        }
+                    }
+                });
+                if changed {
+                    self.save_settings();
+                }
+            });
+        });
+    }
+
+    fn overview(&mut self, ui: &mut egui::Ui, system: &SystemStats, graphics: &GraphicsStats) {
+        #[cfg(windows)]
+        let mut retry = false;
+        if !self.settings.metrics.fps {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    title(ui, "Framerate", MINT);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        #[cfg(windows)]
+                        if let Some(target) = self.selected(system) {
+                            ui.label(RichText::new(target.label()).color(MUTED));
+                        }
+                        #[cfg(target_os = "linux")]
+                        ui.label(RichText::new("Gamescope session").color(MUTED));
+                    });
+                });
+                ui.horizontal(|ui| {
+                    let value = self
+                        .fps
+                        .map_or_else(|| "—".into(), |fps| format!("{fps:.0}"));
+                    ui.label(
+                        RichText::new(value)
+                            .font(FontId::monospace(46.0))
+                            .color(MINT),
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("FPS").strong());
+                        let timing = self.fps.map_or_else(
+                            || "— ms / frame".into(),
+                            |fps| format!("{:.1} ms / frame", 1000.0 / fps),
+                        );
+                        ui.label(RichText::new(timing).color(MUTED));
+                    });
+                });
+                draw_history(ui, &self.history);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&self.capture_status).color(MUTED));
+                    #[cfg(windows)]
+                    if self.failed_capture.is_some() && ui.button("Retry capture").clicked() {
+                        retry = true;
+                    }
+                    #[cfg(target_os = "linux")]
+                    if let Some(capture) = self.capture.as_ref() {
+                        ui.menu_button("Gamescope setup", |ui| {
+                            let prefix = capture.launch_prefix();
+                            let steam = format!("{prefix} %command%");
+                            ui.label("Use these Steam launch options, or append your game command to the terminal prefix.");
+                            if ui.button("Copy Steam launch options").clicked() {
+                                ui.ctx().copy_text(steam);
+                            }
+                            if ui.button("Copy terminal prefix").clicked() {
+                                ui.ctx().copy_text(format!("{prefix} "));
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        #[cfg(windows)]
+        if retry {
+            self.failed_capture = None;
+        }
+        let show_cpu = !self.settings.metrics.cpu;
+        let show_ram = !self.settings.metrics.ram;
+        if show_cpu && show_ram {
+            ui.columns(2, |columns| {
+                cpu_card(&mut columns[0], system);
+                ram_card(&mut columns[1], system);
+            });
+        } else if show_cpu {
+            cpu_card(ui, system);
+        } else if show_ram {
+            ram_card(ui, system);
+        }
+        if !self.settings.metrics.gpu {
+            card(ui, |ui| {
+                title(ui, "Graphics", LILAC);
+                if graphics.adapters.is_empty() {
+                    ui.label(
+                        RichText::new("Waiting for a supported graphics adapter.").color(MUTED),
+                    );
+                }
+                if let Some(load) = graphics.busiest_engine {
+                    meter(ui, "Busiest GPU engine", load, LILAC);
+                }
+                for (index, gpu) in graphics.adapters.iter().enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    ui.label(RichText::new(&gpu.name).strong());
+                    if let Some(load) = gpu.load {
+                        meter(ui, "GPU load", load, LILAC);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        detail(
+                            ui,
+                            "Temperature",
+                            optional(gpu.temp, |v| format!("{v:.0} °C")),
+                        );
+                        let vram = match (gpu.vram_used, gpu.vram_total) {
+                            (Some(used), Some(total)) => format!("{} / {}", gib(used), gib(total)),
+                            (Some(used), None) => gib(used),
+                            (None, Some(total)) => format!("{} total", gib(total)),
+                            _ => "—".into(),
+                        };
+                        detail(ui, "VRAM", vram);
+                        detail(ui, "Clock", optional(gpu.clock, |v| format!("{v} MHz")));
+                    });
+                }
+            });
+        }
+        if self.settings.metrics.fps
+            && self.settings.metrics.cpu
+            && self.settings.metrics.ram
+            && self.settings.metrics.gpu
+        {
+            ui.label("Enable a reading from the Metrics menu.");
+        }
+    }
+
+    fn applications(&mut self, ui: &mut egui::Ui, system: &SystemStats) {
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                title(
+                    ui,
+                    if cfg!(windows) {
+                        "Capture target"
+                    } else {
+                        "Process details"
+                    },
+                    MINT,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.selection.is_some() && ui.button("Follow detected game").clicked() {
+                        self.selection = None;
+                    }
+                });
+            });
+            if let Some(app) = self.selected(system) {
+                ui.label(RichText::new(app.label()).size(20.0).strong());
+                ui.horizontal_wrapped(|ui| {
+                    detail(ui, "Process", app.image.clone());
+                    detail(ui, "PID", app.pid.to_string());
+                    detail(ui, "CPU", format!("{:.1}%", app.cpu));
+                    detail(
+                        ui,
+                        "Memory",
+                        format!("{:.0} MiB", app.memory as f64 / 1048576.0),
+                    );
+                });
+            } else if self.selection.is_some() {
+                ui.label("The selected process has exited.");
+            } else {
+                ui.label("No game detected. Select a running process below.");
+            }
+        });
+
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.filter, Filter::Games, "Games");
+                ui.selectable_value(&mut self.filter, Filter::Tracked, "Tracked");
+                ui.selectable_value(&mut self.filter, Filter::Running, "All running");
+            });
+            if self.filter == Filter::Tracked {
+                ui.horizontal(|ui| {
+                    let input = ui.add_sized(
+                        [ui.available_width() - 69.0, 27.0],
+                        egui::TextEdit::singleline(&mut self.manual)
+                            .hint_text("Process name or absolute executable path"),
+                    );
+                    if ui.button("Add").clicked()
+                        || input.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        self.add_manual();
+                    }
+                });
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("tracked")
+                    .max_height(155.0)
+                    .show(ui, |ui| {
+                        for (index, entry) in self.settings.tracked.iter().enumerate() {
+                            let count = system.apps.iter().filter(|app| entry.matches(app)).count();
+                            ui.push_id(index, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&entry.name).strong()).on_hover_text(
+                                        entry.executable.as_ref().map_or_else(
+                                            || entry.image.clone(),
+                                            |path| path.display().to_string(),
+                                        ),
+                                    );
+                                    let status = if count == 0 {
+                                        "Stopped".into()
+                                    } else {
+                                        format!("{count} running")
+                                    };
+                                    ui.label(RichText::new(status).color(MUTED));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("Remove").clicked() {
+                                            remove = Some(index);
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    });
+                if let Some(index) = remove {
+                    self.settings.tracked.remove(index);
+                    self.save_settings();
+                }
+            }
+            ui.add_sized(
+                [ui.available_width(), 27.0],
+                egui::TextEdit::singleline(&mut self.search).hint_text("Search by name or PID"),
+            );
+            let query = self.search.trim().to_ascii_lowercase();
+            let matches: Vec<_> = system
+                .apps
+                .iter()
+                .filter(|app| {
+                    let in_view = match self.filter {
+                        Filter::Games => app.game.is_some(),
+                        Filter::Tracked => {
+                            self.settings.tracked.iter().any(|entry| entry.matches(app))
+                        }
+                        Filter::Running => true,
+                    };
+                    in_view
+                        && (query.is_empty()
+                            || app.label().to_ascii_lowercase().contains(&query)
+                            || app.image.to_ascii_lowercase().contains(&query)
+                            || app.pid.to_string().contains(&query))
+                })
+                .collect();
+            if matches.is_empty() {
+                let message = if self.filter == Filter::Games && query.is_empty() {
+                    "No known games are running."
+                } else if self.filter == Filter::Tracked && query.is_empty() {
+                    "No tracked processes are running."
+                } else {
+                    "No matching processes."
+                };
+                ui.label(RichText::new(message).color(MUTED));
+            }
+            let selected = self.selected(system).map(AppProcess::identity);
+            let mut add = None;
+            egui::ScrollArea::vertical()
+                .id_salt("processes")
+                .max_height(320.0)
+                .show_rows(ui, 32.0, matches.len(), |ui, range| {
+                    for &app in &matches[range] {
+                        ui.push_id(app.identity(), |ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 32.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    let label = format!("{}  ·  {}", app.label(), app.pid);
+                                    if ui
+                                        .selectable_label(selected == Some(app.identity()), label)
+                                        .clicked()
+                                    {
+                                        self.selection = Some(app.identity());
+                                        #[cfg(windows)]
+                                        {
+                                            self.failed_capture = None;
+                                        }
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let tracked = self
+                                            .settings
+                                            .tracked
+                                            .iter()
+                                            .any(|entry| entry.matches(app));
+                                        if ui
+                                            .add_enabled(
+                                                !tracked,
+                                                egui::Button::new(if tracked {
+                                                    "Tracked"
+                                                } else {
+                                                    "Track"
+                                                }),
+                                            )
+                                            .clicked()
+                                        {
+                                            add = Some(TrackedApp {
+                                                name: app.label().into(),
+                                                image: app.image.clone(),
+                                                executable: app.executable.clone(),
+                                                detected_game: app.game.map(str::to_owned),
+                                            });
+                                        }
+                                    });
+                                },
+                            );
+                        });
+                    }
+                });
+            if let Some(entry) = add {
+                self.track(entry);
+            }
+        });
+    }
+}
+
+impl eframe::App for Dashboard {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let system = self
+            .monitor
+            .system
+            .read()
+            .map(|state| state.clone())
+            .unwrap_or_default();
+        let graphics = self
+            .monitor
+            .graphics
+            .read()
+            .map(|state| state.clone())
+            .unwrap_or_default();
+        self.sample_fps(&system);
+        ctx.request_repaint_after(Duration::from_millis(330));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                self.header(ui, &system);
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("dashboard")
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        match self.page {
+                            Page::Overview => self.overview(ui, &system, &graphics),
+                            Page::Applications => self.applications(ui, &system),
+                        }
+                        if !self.settings_message.is_empty() {
+                            ui.label(RichText::new(&self.settings_message).color(LILAC));
+                        }
+                    });
+            });
+    }
+}
+
+fn card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0_f32, EDGE))
+        .corner_radius(CornerRadius::same(11))
+        .inner_margin(egui::Margin::same(15))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            content(ui);
+        });
+    ui.add_space(3.0);
+}
+
+fn title(ui: &mut egui::Ui, name: &str, color: Color32) {
+    ui.label(RichText::new(name).color(color).size(16.0).strong());
+}
+
+fn detail(ui: &mut egui::Ui, name: &str, value: String) {
+    ui.label(RichText::new(name).color(MUTED));
+    ui.label(RichText::new(value).strong());
+    ui.add_space(7.0);
+}
+
+fn optional<T>(value: Option<T>, format: impl FnOnce(T) -> String) -> String {
+    value.map_or_else(|| "—".into(), format)
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / 1_073_741_824.0)
+}
+
+fn meter(ui: &mut egui::Ui, name: &str, load: f32, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(name).color(MUTED));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(format!("{load:.0}%")).strong());
+        });
+    });
+    ui.add(
+        egui::ProgressBar::new((load / 100.0).clamp(0.0, 1.0))
+            .fill(color)
+            .desired_height(5.0),
+    );
+}
+
+fn cpu_card(ui: &mut egui::Ui, system: &SystemStats) {
+    card(ui, |ui| {
+        title(ui, "Processor", BLUE);
+        ui.label(
+            RichText::new(if system.cpu_name.is_empty() {
+                "—"
+            } else {
+                &system.cpu_name
+            })
+            .strong(),
+        );
+        if !system.cpu_name.is_empty() {
+            meter(ui, "Total CPU load", system.cpu, BLUE);
+        }
+        ui.horizontal_wrapped(|ui| {
+            detail(
+                ui,
+                "Clock",
+                optional((system.cpu_mhz > 0).then_some(system.cpu_mhz), |v| {
+                    format!("{v} MHz")
+                }),
+            );
+            detail(
+                ui,
+                "Temperature",
+                optional(system.cpu_temp, |v| format!("{v:.0} °C")),
+            );
+        });
+    });
+}
+
+fn ram_card(ui: &mut egui::Ui, system: &SystemStats) {
+    card(ui, |ui| {
+        title(ui, "Memory", MINT);
+        if system.ram_total > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} / {}",
+                    gib(system.ram_used),
+                    gib(system.ram_total)
+                ))
+                .strong(),
+            );
+            meter(
+                ui,
+                "System RAM",
+                100.0 * system.ram_used as f32 / system.ram_total as f32,
+                MINT,
+            );
+        } else {
+            ui.label("—");
+        }
+    });
+}
+
+fn draw_history(ui: &mut egui::Ui, history: &VecDeque<Option<f32>>) {
+    let (area, painter) =
+        ui.allocate_painter(Vec2::new(ui.available_width(), 128.0), egui::Sense::hover());
+    let rect = area.rect;
+    painter.rect_filled(rect, 7.0, BACKGROUND);
+    let scale = (history.iter().flatten().copied().fold(60.0_f32, f32::max) / 30.0).ceil() * 30.0;
+    let plot = rect
+        .shrink2(Vec2::new(12.0, 13.0))
+        .with_min_x(rect.left() + 46.0);
+    for step in [0.0, 0.5, 1.0] {
+        let y = plot.bottom() - step * plot.height();
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            Stroke::new(1.0_f32, EDGE),
+        );
+        painter.text(
+            egui::pos2(rect.left() + 10.0, y),
+            egui::Align2::LEFT_CENTER,
+            format!("{:.0}", step * scale),
+            FontId::monospace(10.0),
+            MUTED,
+        );
+    }
+    let mut previous = None;
+    for (index, sample) in history.iter().enumerate() {
+        let point = sample.map(|fps| {
+            let x = plot.right() - (history.len() - index - 1) as f32 * plot.width() / 59.0;
+            egui::pos2(x, plot.bottom() - fps / scale * plot.height())
+        });
+        if let (Some(from), Some(to)) = (previous, point) {
+            painter.line_segment([from, to], Stroke::new(2.0_f32, MINT));
+        }
+        if let Some(point) = point {
+            painter.circle_filled(point, 1.6, MINT);
+        }
+        previous = point;
+    }
+    area.on_hover_text("Framerate history · last 60 seconds");
+}
