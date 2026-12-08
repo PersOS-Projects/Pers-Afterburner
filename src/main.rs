@@ -155,7 +155,13 @@ impl Dashboard {
                 .apps
                 .iter()
                 .find(|app| self.last_game == Some(app.identity()))
-                .or_else(|| system.apps.iter().find(|app| app.game.is_some())),
+                .or_else(|| system.apps.iter().find(|app| app.game.is_some()))
+                .or_else(|| {
+                    // Games outside the known list still present frames; follow
+                    // the focused window so capture is not limited to the list.
+                    let pid = self.foreground.as_ref()?.pid;
+                    system.apps.iter().find(|app| app.pid == pid)
+                }),
         }
     }
 
