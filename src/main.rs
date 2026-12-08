@@ -96,6 +96,27 @@ struct Dashboard {
     last_sample: Option<Instant>,
 }
 
+fn pick_target<'a>(
+    apps: &'a [AppProcess],
+    selection: Option<(u32, u64)>,
+    last_game: Option<(u32, u64)>,
+    foreground_pid: Option<u32>,
+) -> Option<&'a AppProcess> {
+    match selection {
+        Some(identity) => apps.iter().find(|app| app.identity() == identity),
+        None => apps
+            .iter()
+            .find(|app| last_game == Some(app.identity()))
+            .or_else(|| apps.iter().find(|app| app.game.is_some()))
+            .or_else(|| {
+                // Games outside the known list still present frames; follow the
+                // focused window so capture is not limited to that list.
+                let pid = foreground_pid?;
+                apps.iter().find(|app| app.pid == pid)
+            }),
+    }
+}
+
 impl Dashboard {
     fn new() -> Self {
         let (mut settings, settings_message) = Settings::load();
@@ -149,20 +170,12 @@ impl Dashboard {
     }
 
     fn selected<'a>(&self, system: &'a SystemStats) -> Option<&'a AppProcess> {
-        match self.selection {
-            Some(identity) => system.apps.iter().find(|app| app.identity() == identity),
-            None => system
-                .apps
-                .iter()
-                .find(|app| self.last_game == Some(app.identity()))
-                .or_else(|| system.apps.iter().find(|app| app.game.is_some()))
-                .or_else(|| {
-                    // Games outside the known list still present frames; follow
-                    // the focused window so capture is not limited to the list.
-                    let pid = self.foreground.as_ref()?.pid;
-                    system.apps.iter().find(|app| app.pid == pid)
-                }),
-        }
+        pick_target(
+            &system.apps,
+            self.selection,
+            self.last_game,
+            self.foreground.map(|window| window.pid),
+        )
     }
 
     fn check_foreground(&mut self, system: &SystemStats) {
@@ -257,7 +270,7 @@ impl Dashboard {
                 self.capture_status = if self.selection.is_some() {
                     "Selected process has exited.".into()
                 } else {
-                    "Waiting for a game or an application selection.".into()
+                    "No FPS target — focus your game or pick it in the application list.".into()
                 };
             } else if let Some(capture) = self.capture.as_mut() {
                 match capture.poll() {
@@ -1003,4 +1016,50 @@ fn draw_history(ui: &mut egui::Ui, history: &VecDeque<Option<f32>>) {
         previous = point;
     }
     area.on_hover_text("Framerate history · last 60 seconds");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(pid: u32, start: u64, game: Option<&'static str>) -> AppProcess {
+        AppProcess {
+            pid,
+            #[cfg(target_os = "linux")]
+            parent: None,
+            start,
+            image: format!("app{pid}.exe"),
+            executable: None,
+            game,
+            cpu: 0.0,
+            memory: 0,
+        }
+    }
+
+    #[test]
+    fn explicit_selection_wins_over_automatic_targets() {
+        let apps = vec![app(10, 1, Some("Known Game")), app(20, 2, None)];
+        let picked = pick_target(&apps, Some((20, 2)), None, Some(10)).unwrap();
+        assert_eq!(picked.pid, 20);
+    }
+
+    #[test]
+    fn known_games_are_picked_before_the_focused_window() {
+        let apps = vec![app(10, 1, Some("Known Game")), app(20, 2, None)];
+        let picked = pick_target(&apps, None, None, Some(20)).unwrap();
+        assert_eq!(picked.pid, 10);
+    }
+
+    #[test]
+    fn game_outside_the_known_list_is_captured_when_focused() {
+        let apps = vec![app(20, 2, None), app(30, 3, None)];
+        let picked = pick_target(&apps, None, None, Some(30)).unwrap();
+        assert_eq!(picked.pid, 30);
+    }
+
+    #[test]
+    fn nothing_is_captured_without_a_foreground_window() {
+        let apps = vec![app(20, 2, None)];
+        assert!(pick_target(&apps, None, None, None).is_none());
+    }
 }
