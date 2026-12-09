@@ -484,6 +484,16 @@ impl Display<'_> {
             if class == ViewportClass::Embedded {
                 return;
             }
+            #[cfg(windows)]
+            {
+                // Once per overlay window: the passthrough window is layered,
+                // and DWM has to composite its alpha or it paints black.
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static READY: AtomicBool = AtomicBool::new(false);
+                if !READY.swap(true, Ordering::Relaxed) {
+                    crate::windows::enable_overlay_transparency();
+                }
+            }
             egui::CentralPanel::default()
                 .frame(card_frame(style))
                 .show(ctx, |ui| self.draw_card(ui, style, &rows));

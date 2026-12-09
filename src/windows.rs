@@ -2,12 +2,40 @@ use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
-use windows_sys::Win32::Foundation::ERROR_CANCELLED;
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, HWND};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow,
+};
+use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::UI::Shell::{
     IsUserAnAdmin, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_SHOWNORMAL};
+
+/// Lets the overlay window's per-pixel alpha reach the desktop.
+///
+/// It is a mouse-passthrough window, so Windows marks it layered; a layered
+/// window discards plain GL alpha and paints black unless DWM is told to
+/// composite it with a full-window blur region.
+pub fn enable_overlay_transparency() {
+    let title: Vec<u16> = "Pers Afterburner Overlay\0".encode_utf16().collect();
+    unsafe {
+        let window: HWND = FindWindowW(std::ptr::null(), title.as_ptr());
+        if window.is_null() {
+            return;
+        }
+        let region = CreateRectRgn(0, 0, -1, -1);
+        let blur = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+            fEnable: 1,
+            hRgnBlur: region,
+            fTransitionOnMaximized: 0,
+        };
+        DwmEnableBlurBehindWindow(window, &blur);
+        DeleteObject(region as _);
+    }
+}
 
 pub fn elevated() -> bool {
     // This checks the effective token of the current process.
