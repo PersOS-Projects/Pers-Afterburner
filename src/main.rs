@@ -1166,6 +1166,14 @@ impl Dashboard {
 }
 
 impl eframe::App for Dashboard {
+    // eframe's default clear color is an opaque dark grey painted over every
+    // viewport, which shows behind the overlay even when its card background
+    // is off; clearing fully transparent lets the game show through. The main
+    // window is fully covered by its own panels, so it looks unchanged.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let system = self
             .monitor
