@@ -148,6 +148,16 @@ mod ui {
                             value: "{search}",
                             oninput: move |event| search.set(event.value()),
                         }
+                        div { style:"color:#9fb2ca;font-size:12px;margin-bottom:8px;",
+                            {if settings().tracked.is_empty() {
+                                "No applications tracked yet.".to_string()
+                            } else {
+                                format!(
+                                    "Tracked: {}",
+                                    settings().tracked.iter().map(|app| app.name.clone()).collect::<Vec<_>>().join(", ")
+                                )
+                            }}
+                        }
                         div { style: CARD,
                             for app in system.apps.iter().filter(|app| {
                                 let needle = search().to_lowercase();
@@ -161,24 +171,31 @@ mod ui {
                                         }
                                     }
                                     button {
-                                        style:"padding:5px 12px;border-radius:7px;border:1px solid #2d3b4d;background:#18202d;color:#69ebba;cursor:pointer;",
+                                        style: if settings().tracked.iter().any(|other| other.image.eq_ignore_ascii_case(&app.image)) {
+                                            "padding:5px 12px;border-radius:7px;border:1px solid #2d3b4d;background:#16261f;color:#69ebba;cursor:default;"
+                                        } else {
+                                            "padding:5px 12px;border-radius:7px;border:1px solid #2d3b4d;background:#18202d;color:#69ebba;cursor:pointer;"
+                                        },
                                         onclick: {
                                             let app = app.clone();
                                             move |_| {
-                                                let mut tracked = settings().tracked.clone();
-                                                if !tracked.iter().any(|other| other.image.eq_ignore_ascii_case(&app.image)) {
-                                                    tracked.push(processes::TrackedApp {
+                                                let mut state = settings.write();
+                                                if !state.tracked.iter().any(|other| other.image.eq_ignore_ascii_case(&app.image)) {
+                                                    state.tracked.push(processes::TrackedApp {
                                                         name: app.label().to_string(),
                                                         image: app.image.clone(),
                                                         executable: app.executable.clone(),
                                                         detected_game: app.game.map(str::to_string),
                                                     });
-                                                    settings.write().tracked = tracked;
-                                                    let _ = settings().save();
+                                                    let _ = state.save();
                                                 }
                                             }
                                         },
-                                        "Track"
+                                        if settings().tracked.iter().any(|other| other.image.eq_ignore_ascii_case(&app.image)) {
+                                            "Tracked"
+                                        } else {
+                                            "Track"
+                                        }
                                     }
                                 }
                             }
