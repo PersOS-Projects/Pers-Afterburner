@@ -494,11 +494,18 @@ impl Display<'_> {
     /// shows exactly what will appear in the game.
     pub fn preview(&self, ui: &mut egui::Ui, style: &OverlayStyle) {
         let rows = self.rows();
+        // Mirror the in-game card exactly: no fill and no edge when the
+        // background is switched off, so the backdrop shows through.
+        let fill = card_frame(style).fill;
         egui::Frame::new()
-            .fill(card_frame(style).fill)
+            .fill(fill)
             .corner_radius(6)
             .inner_margin(egui::Margin::symmetric(10, 7))
-            .stroke(Stroke::new(1.0_f32, super::EDGE))
+            .stroke(if fill == Color32::TRANSPARENT {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.0_f32, super::EDGE)
+            })
             .show(ui, |ui| {
                 ui.set_min_width(style.card_size(rows.len(), self.metrics.fps_graph).x - 20.0);
                 self.draw_card(ui, style, &rows);

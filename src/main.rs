@@ -225,6 +225,30 @@ impl Dashboard {
                 .corner_radius(CornerRadius::same(9))
                 .inner_margin(egui::Margin::same(16))
                 .show(ui, |ui| {
+                    // A mock game scene behind the card: with the background off
+                    // the card is see-through and this pattern shows through it.
+                    let rect = ui.max_rect();
+                    let painter = ui.painter();
+                    let tile = 22.0;
+                    let mut row = 0;
+                    let mut y = rect.top() - tile;
+                    while y < rect.bottom() + tile {
+                        let mut x = rect.left() - tile;
+                        if row % 2 == 0 {
+                            x -= tile;
+                        }
+                        while x < rect.right() + tile {
+                            painter.rect_filled(
+                                egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(tile, tile))
+                                    .intersect(rect),
+                                0.0,
+                                Color32::from_rgb(34, 58, 84),
+                            );
+                            x += 2.0 * tile;
+                        }
+                        y += tile;
+                        row += 1;
+                    }
                     ui.set_min_height(96.0);
                     display.preview(ui, &style_snapshot);
                 });
