@@ -49,7 +49,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/package | Out-Null
-          Copy-Item target/release/pers-afterburner.exe, LICENSE, README.md dist/package
+          Copy-Item target/release/pers-afterburner.exe, target/release/afterburner-ui.exe, LICENSE, README.md dist/package
           $path = "dist/package/PresentMon.exe"
           Invoke-WebRequest "https://github.com/GameTechDev/PresentMon/releases/download/v2.3.1/PresentMon-2.3.1-x64.exe" -OutFile $path
           $hash = (Get-FileHash $path -Algorithm SHA256).Hash

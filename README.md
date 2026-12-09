@@ -6,6 +6,8 @@ Pers Afterburner is a Rust desktop monitor for Windows and Linux. It shows the O
 
 Get the Windows x64 ZIP or Linux x64 TAR.GZ from [GitHub Releases](https://github.com/PersOS-Projects/Pers-Afterburner/releases/latest). Extract the archive first. On Windows, keep `PresentMon.exe` beside `pers-afterburner.exe`. On Linux, run `./pers-afterburner` from the extracted directory in a graphical session.
 
+The Windows ZIP also contains `afterburner-ui.exe`, a Dioxus-based dashboard that reads the same settings and sensors as `pers-afterburner.exe`. It is an alternative front-end; the game overlay remains part of `pers-afterburner.exe`. Run either one, not both, so the overlay is not drawn twice.
+
 ## Dashboard
 
 - **Applications → Games** discovers running supported games, including Minecraft Java and Bedrock, CS2, and GTA V.
